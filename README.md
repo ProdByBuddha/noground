@@ -38,7 +38,7 @@ While it works:
 - **Say "stop"** to stop, and "yes" or "no" to answer a question.
 - **Enter or Escape** answers a yes/no box. It asks before buttons such as Send, Delete or Pay.
 
-To start by voice instead of a typed task, run it with `--listen` and just talk. Run `ears/setup.sh` once to use a better speech model on your own computer: Parakeet, on a Mac or on Linux with an NVIDIA card. Any other engine works too, as long as it follows `ears/ears.py`.
+To start by voice instead of a typed task, run it with `--listen` and just talk. Run `noground setup-voice` once to use a better speech model on your own computer: Parakeet, on a Mac or on Linux with an NVIDIA card. Any other engine works too, as long as it follows `ears/ears.py`.
 
 `--speak` reads replies out loud, and `--voice COMMAND` uses any speech program you like for that.
 

@@ -3,6 +3,8 @@ use noground::{backend::Kind, engine::*, safety::Policy, sched::{Cfg, Event}};
 const HELP: &str = "noground: a frontier model using your computer in real time
 
 noground run [options] \"what to do\"
+noground setup-voice      install the better speech engine on this computer
+
   --backend claude | codex | local      which model service (default claude)
   --model NAME      --effort low|medium|high
   --ssh HOST        run Codex on another of your computers
@@ -30,11 +32,18 @@ Escape twice to stop. On a Mac, hold right Option to talk, tap it twice for hand
 or press Ctrl+Option+Space to type.";
 
 fn main() {
-    let mut a = std::env::args().skip(1).filter(|x| !x.starts_with("-psn"));
-    if a.next().as_deref() != Some("run") { println!("{HELP}"); return }
+    let mut a = std::env::args().skip(1).filter(|x| !x.starts_with("-psn")).collect::<Vec<_>>().into_iter();
+    match a.next().as_deref() {
+        Some("run") => {}
+        Some("setup-voice") => { if let Err(e) = noground::ears::setup() { eprintln!("{e}"); std::process::exit(1) } return }
+        Some("--version" | "-V" | "version") => { println!("noground {}", env!("CARGO_PKG_VERSION")); return }
+        // Opened from the Finder: wait for something to do, spoken or typed.
+        None if cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/")) && !std::io::IsTerminal::is_terminal(&std::io::stdout()) => a = vec!["--listen".to_string(), "--strict".into(), "--type".into()].into_iter(),
+        _ => { println!("{HELP}"); return }
+    }
     let (mut task, mut f) = (String::new(), std::collections::HashMap::new());
     while let Some(x) = a.next() {
-        match x.strip_prefix("--") { Some(k @ ("strict" | "no-video" | "no-ahead" | "speak" | "always-full" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
+        match x.strip_prefix("--") { Some(k @ ("strict" | "no-video" | "no-ahead" | "speak" | "always-full" | "type" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
     }
     let g = |k: &str, d: &str| f.get(k).cloned().unwrap_or(d.into());
     let kind = if let Some(p) = f.get("script") { Kind::Script(std::fs::read_to_string(p).expect("script file").split("\n\n").map(|s| format!("{}\n", s.trim_end())).collect()) } else { match g("backend", "claude").as_str() {
@@ -53,6 +62,7 @@ fn main() {
     let ears = if listen { Some(g("ears", "")) } else { None };
     if let Some(v) = f.get("voice") { std::env::set_var("NOGROUND_VOICE_COMMAND", v) }
     if let Some(c) = f.get("camera") { noground::camera::start(hub.clone(), c) }
+    if f.contains_key("type") { std::env::set_var("NOGROUND_OPEN_TYPING", "1") }
     run(hub, rx, opts, task, rec, ears);
 }
 
@@ -62,7 +72,7 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
     let os = Mac::start(hub.clone(), rec.as_deref());
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
-        while hub.latest().is_none() { if t.elapsed().as_secs() > 10 { eprintln!("no picture of the screen; check the Screen Recording permission"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(20)) }
+        while hub.latest().is_none() { if t.elapsed().as_secs() > 600 { eprintln!("no picture of the screen; check the Screen Recording permission"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(20)) }
         hub.send(Event::Prepare);
         if !task.is_empty() { hub.send(Event::Task(task)) }
         let _ears = ears.and_then(|want| {

@@ -64,7 +64,7 @@ struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>,
+    reflex: Option<Reflex>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -85,7 +85,7 @@ impl Engine {
         if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None }
+            reflex: None, sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0 }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
@@ -139,12 +139,13 @@ impl Engine {
                 self.feed(Event::Delta(i, t.into_bytes()))
             },
             Out::End { normal, usage } => {
+                self.deaths = 0;
                 self.stats.usage.input += usage.input; self.stats.usage.cached += usage.cached; self.stats.usage.output += usage.output;
                 self.log(json!({"usage": [usage.input, usage.cached, usage.output], "normal": normal}));
                 match warm { None => self.feed(Event::End(i, normal)), Some(0) => { if self.opening { self.opening = false; self.os.show(json!({"ready": true})) } self.feed(Event::Warm(i)) }, _ => {} }
             }
-            Out::Dead(e) => { self.log(json!({"dead": e})); self.os.show(json!({"caption": format!("Model connection: {e}")})); eprintln!("model connection: {e}");
-                if e.contains("limit") || e.contains("refusing") || e.contains("log") { self.stats.finished = Some(format!("stopped: {e}")); self.feed(Event::Stop) } else { std::thread::sleep(Duration::from_millis(300)); self.feed(Event::Dead(i)) } }
+            Out::Dead(e) => { self.deaths += 1; let e = if e.contains("could not start") { format!("Claude Code was not found. Install it from claude.com/claude-code and sign in, then open noground again. ({e})") } else { e }; self.log(json!({"dead": e})); self.os.show(json!({"caption": format!("Model connection: {e}")})); eprintln!("model connection: {e}");
+                if e.contains("limit") || e.contains("refusing") || e.contains("log") || e.contains("could not start") || self.deaths >= 4 { self.stats.finished = Some(format!("stopped: {e}")); self.feed(Event::Stop) } else { std::thread::sleep(Duration::from_millis(300)); self.feed(Event::Dead(i)) } }
         }
     }
 

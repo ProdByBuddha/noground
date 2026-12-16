@@ -16,6 +16,16 @@ let orange = NSColor(srgbRed: 1, green: 0x4D/255.0, blue: 0, alpha: 1)
 let paper = NSColor(srgbRed: 0xF4/255.0, green: 0xF1/255.0, blue: 0xEA/255.0, alpha: 1)
 let ink = NSColor(srgbRed: 0x0B/255.0, green: 0x0B/255.0, blue: 0x0E/255.0, alpha: 1)
 
+/// Explains the two permissions, opens the right settings page, and quits: macOS only applies them to a fresh start.
+func askPermissions() {
+    let ax = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    let scr = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+    NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true)
+    let a = NSAlert(); a.messageText = "noground needs two permissions"
+    a.informativeText = "To see your screen and use the mouse and keyboard, turn on noground under Accessibility and under Screen & System Audio Recording in System Settings, Privacy & Security. Then open noground again."
+    a.addButton(withTitle: "Open System Settings"); a.addButton(withTitle: "Quit")
+    if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?" + (ax ? (scr ? "Privacy" : "Privacy_ScreenCapture") : "Privacy_Accessibility"))!) }
+}
 final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputDelegate {
     static let me = Host()
     var onFrame: FrameFn!, onUser: UserFn!, onText: TextFn!
@@ -32,8 +42,9 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputD
         scale = s.backingScaleFactor; size = s.frame.size
         Overlay.me.open(on: s)
         Watcher.me.start()
+        if ProcessInfo.processInfo.environment["NOGROUND_OPEN_TYPING"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if Overlay.me.input == nil { Overlay.me.typeHere() } } }
         // Let the overlay window reach the window server first, so it can be left out of the capture.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Task { do { try await self.capture() } catch { fputs("capture failed: \(error)\n", stderr); exit(3) } } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Task { do { try await self.capture() } catch { fputs("capture failed: \(error)\n", stderr); DispatchQueue.main.async { askPermissions(); exit(3) } } } }
     }
     func capture() async throws {
         let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -85,7 +96,7 @@ final class Watcher {
         let kinds: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .keyDown, .flagsChanged]
         let mask = kinds.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask, callback: { _, t, e, _ in Watcher.me.see(t, e) ? nil : Unmanaged.passUnretained(e) }, userInfo: nil)
-        guard let tap else { fputs("cannot watch for your input; refusing to run without a way to stop\n", stderr); exit(4) }
+        guard let tap else { fputs("cannot watch for your input; refusing to run without a way to stop\n", stderr); askPermissions(); exit(4) }
         let th = Thread { CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes); CGEvent.tapEnable(tap: tap, enable: true); CFRunLoopRun() }
         th.qualityOfService = .userInteractive; th.start()
     }
@@ -126,6 +137,21 @@ final class Overlay: NSObject, NSTextFieldDelegate {
     var input: NSPanel?, typing = false, H = 0.0, W = 0.0, live = ["label": "", "per_s": 0, "actions": 0, "turns": 0, "tokens": 0, "react": 0] as [String: Any], hold: DispatchWorkItem?
     final class Key: NSPanel { override var canBecomeKey: Bool { true } }
 
+    var status: NSStatusItem?
+    /// The menu bar icon: the one place to find and quit noground when it has no window.
+    func menu() {
+        let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength); status = i
+        let m = mark(); let im = NSImage(size: NSSize(width: 21, height: 18), flipped: false) { _ in guard let c = NSGraphicsContext.current?.cgContext else { return false }; c.addPath(m); c.fillPath(); return true }
+        im.isTemplate = true; i.button?.image = im
+        let n = NSMenu()
+        for (t, a) in [("Type an instruction", #selector(menuType)), ("Hands-free voice on or off", #selector(menuVoice)), ("Stop now", #selector(menuStop))] { let x = NSMenuItem(title: t, action: a, keyEquivalent: ""); x.target = self; n.addItem(x) }
+        n.addItem(.separator()); let x = NSMenuItem(title: "Quit noground", action: #selector(menuQuit), keyEquivalent: "q"); x.target = self; n.addItem(x)
+        i.menu = n
+    }
+    @objc func menuType() { typeHere() }
+    @objc func menuVoice() { Voice.me.toggleFree() }
+    @objc func menuStop() { Host.me.onUser(1) }
+    @objc func menuQuit() { Host.me.onUser(1); raise(SIGINT) }
     func font(_ s: CGFloat, _ w: NSFont.Weight = .semibold) -> NSFont { NSFont.monospacedDigitSystemFont(ofSize: s, weight: w) }
     func open(on s: NSScreen) {
         H = s.frame.height; W = s.frame.width
@@ -139,7 +165,7 @@ final class Overlay: NSObject, NSTextFieldDelegate {
         eye = CAShapeLayer(); eye.strokeColor = orange.withAlphaComponent(0.8).cgColor; eye.fillColor = nil; eye.lineWidth = 2; eye.lineDashPattern = [10, 6]; root.addSublayer(eye)
         caption = text("", 20, paper); caption.alignmentMode = .center; caption.isWrapped = true; caption.backgroundColor = ink.withAlphaComponent(0.88).cgColor; caption.cornerRadius = 12; caption.opacity = 0; root.addSublayer(caption)
         win.orderFrontRegardless()
-        draw()
+        draw(); menu()
     }
     func mark() -> CGPath { // the logo, flipped for AppKit
         let p = CGMutablePath(), k = 0.145; func P(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x*k, y: (124 - y)*k) }

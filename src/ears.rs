@@ -97,12 +97,29 @@ pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engine: &str, from: Source) 
     Ok(Ears { child: Mutex::new(c), input, _rec: Mutex::new(rec) })
 }
 
-/// The command for a built-in engine, if it is installed next to the app's source. Anything else is run as given.
+/// Where noground keeps the speech engine: outside the app, so updates to the app do not remove it.
+pub fn home() -> std::path::PathBuf {
+    let h = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    if cfg!(target_os = "macos") { h.join("Library/Application Support/noground") } else { h.join(".local/share/noground") }
+}
+
+/// The command for a built-in engine, if it is installed. Anything that is not a plain name is run as given.
 pub fn engine_command(name: &str) -> Result<String, String> {
     if name.contains(' ') || name.contains('/') { return Ok(name.into()) }
     let exe = std::env::current_exe().unwrap_or_default();
-    let root = exe.ancestors().find(|d| d.join("ears/ears.py").exists()).ok_or("ears/ears.py was not found")?.to_path_buf();
-    let py = root.join("ears/.venv/bin/python");
-    if !py.exists() { return Err(format!("the {name} speech engine is not set up; run ears/setup.sh")) }
-    Ok(format!("'{}' '{}' --engine {name}", py.display(), root.join("ears/ears.py").display()))
+    // A copy of the source next to the program wins, for people working on it.
+    let places = exe.ancestors().filter(|d| d.join("ears/ears.py").exists()).map(|d| d.to_path_buf()).chain([home()]);
+    for root in places { let py = root.join("ears/.venv/bin/python"); if py.exists() { return Ok(format!("'{}' '{}' --engine {name}", py.display(), root.join("ears/ears.py").display())) } }
+    Err(format!("the {name} speech engine is not set up yet; run: noground setup-voice"))
+}
+
+/// Installs the speech engine into `home()`. The script and the engine are built into the program.
+pub fn setup() -> Result<(), String> {
+    let d = home().join("ears");
+    let w = |n: &str, t: &str| std::fs::write(d.join(n), t).map_err(|e| format!("{}: {e}", d.join(n).display()));
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    w("ears.py", include_str!("../ears/ears.py"))?; w("setup.sh", include_str!("../ears/setup.sh"))?;
+    println!("Setting up speech recognition in {}. It needs uv, and downloads a few hundred MB to a few GB.", d.display());
+    let path = format!("{}:{}/.local/bin:/opt/homebrew/bin:/usr/local/bin", std::env::var("PATH").unwrap_or_default(), std::env::var("HOME").unwrap_or_default());
+    match Command::new("bash").arg(d.join("setup.sh")).env("PATH", path).status() { Ok(s) if s.success() => { println!("Done. Start noground with --listen and talk."); Ok(()) } _ => Err("that did not work. Is uv installed? https://docs.astral.sh/uv/".into()) }
 }
