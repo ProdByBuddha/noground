@@ -20,9 +20,10 @@ pub trait Platform: Send + Sync {
 pub enum In { Ev(Event), Frame, Backend(usize, u64, Out), Found(u32, Result<Option<Pt>, String>), Quit }
 
 /// The way in for everything that happens outside: new frames, the user, the models.
-pub struct Hub { pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64 }
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+pub struct Hub { pub ears_ready: AtomicBool, pub asking: AtomicU32, pub deaf_until: AtomicU64, pub said_stop: AtomicBool, pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64 }
 impl Hub {
-    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default() }), rx) }
+    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { ears_ready: Default::default(), asking: Default::default(), deaf_until: Default::default(), said_stop: Default::default(), tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default() }), rx) }
     pub fn now(&self) -> u64 { self.t0.elapsed().as_millis() as u64 }
     pub fn on_frame(&self, w: usize, h: usize, px: Vec<u8>) {
         let f = Frame { w, h, t: self.now(), px: Arc::new(px) };
@@ -43,7 +44,7 @@ impl Hub {
     }
 }
 
-pub struct Opts { pub kind: Kind, pub policy: Policy, pub cfg: Cfg, pub max_turns: u32, pub hold_ms: u64, pub log: Option<std::fs::File>, pub once: bool, pub video: bool, pub ahead: bool }
+pub struct Opts { pub kind: Kind, pub policy: Policy, pub cfg: Cfg, pub max_turns: u32, pub hold_ms: u64, pub log: Option<std::fs::File>, pub once: bool, pub video: bool, pub ahead: bool, pub speak: bool }
 
 #[derive(Clone, Debug, Default)]
 pub struct Stats { pub turns: u32, pub usage: Usage, pub model: i32, pub batch: i32, pub reflex: u32, pub clicks: u32, pub first_token_ms: Vec<u64>, pub finished: Option<String> }
@@ -108,6 +109,7 @@ impl Engine {
         if !matches!(e, Event::Tick | Event::Changed | Event::Delta(..)) { self.log(json!({"in": format!("{e:?}")})) }
         let now = self.hub.now();
         for f in self.state.step(e, now) { self.carry_out(f) }
+        self.hub.asking.store(if let crate::sched::Mode::Confirm(id) = self.state.mode { id } else { 0 }, SeqCst);
     }
 
     fn on_frame(&mut self) {
@@ -174,24 +176,33 @@ impl Engine {
             }
             Effect::Check(a) => { if !a.reflex { *self.sizes.entry(self.stats.turns).or_default() += 1 } self.checks.push(a) }
             Effect::Inject(a) => self.inject(a),
-            Effect::AskConfirm(id, l) => self.os.show(json!({"confirm": id, "label": l})),
+            Effect::AskConfirm(id, l) => { self.say(&format!("OK to {l}?")); self.os.show(json!({"confirm": id, "label": l})) }
             Effect::Look(p) => self.look = self.map.to_screen(p),
             Effect::WatchUntil(p, _) => if let Some(f) = self.hub.latest() { self.until = Some((p, f, self.map.clone())) },
             Effect::Arm { epoch, action } => self.arm(epoch, action),
             Effect::Disarm => self.end_reflex(),
-            Effect::Ask(t) => self.os.show(json!({"ask": t})),
-            Effect::Finished(t) => { self.os.show(json!({"done": t})); self.stats.finished = Some(t) }
+            Effect::Ask(t) => { self.os.show(json!({"ask": t})); self.say(&t) }
+            Effect::Finished(t) => { self.say(&t); self.os.show(json!({"done": t})); self.stats.finished = Some(t) }
             Effect::Show(a) => {
                 let s = self.os.scale();
                 let xy = |m: &Map, p: P| m.to_screen(p).map(|q| [q.x / s, q.y / s]);
                 match a {
-                    Action::Say(t) => self.os.show(json!({"caption": t})),
+                    Action::Say(t) => { self.os.show(json!({"caption": t})); self.say(&t) }
                     Action::Mark(p, t) => self.os.show(json!({"mark": xy(&self.map, p), "text": t})),
                     Action::Box(a, b, t) => self.os.show(json!({"box": [xy(&self.map, a), xy(&self.map, b)], "text": t})),
                     _ => {}
                 }
             }
         }
+    }
+
+    /// Says it out loud. The microphone will hear this too, so listening is limited until it is over.
+    fn say(&mut self, t: &str) {
+        if !self.o.speak || t.trim().is_empty() { return }
+        self.hub.said_stop.store(t.to_lowercase().contains("stop"), SeqCst);
+        // About 14 letters a second. The system voice reports when it is really done and shortens this.
+        self.hub.deaf_until.store(self.hub.now() + 900 + t.chars().count() as u64 * 85, SeqCst);
+        self.os.show(json!({"speak": t}));
     }
 
     fn spawn(&mut self, i: usize, handoff: String) {

@@ -159,8 +159,11 @@ final class Overlay: NSObject, NSTextFieldDelegate {
         if let e = d["eye"] as? [Double] { eye.path = CGPath(roundedRect: CGRect(x: e[0], y: H - e[1] - e[3], width: e[2], height: e[3]), cornerWidth: 10, cornerHeight: 10, transform: nil) }
         if let p = d["tap"] as? [Double] { ripple(p[0], H - p[1], d["label"] as? String == "REFLEX") }
         if let t = d["caption"] as? String { speak(t, 4) }
+        if d["hush"] != nil { Mouth.me.hush() }
+        if let t = d["speak"] as? String { Mouth.me.say(t) }
         if let t = d["ask"] as? String { speak(t + "\n(hold right Option to answer, or press Ctrl+Option+Space to type)", 600) }
         if let t = d["done"] as? String { speak(t.isEmpty ? "Done" : t, 5) }
+        if d["state"] as? String == "stopped" { Mouth.me.hush() }
         if d["state"] as? String == "stopped" { speak("Stopped", 2); closeBox() }
         if let id = d["confirm"] as? Int { askBox(d["label"] as? String ?? ""); Watcher.me.confirm = id } else if d["hud"] != nil, Watcher.me.confirm == nil { closeBox() }
         if let m = d["mark"] as? [Double] { note(CGRect(x: m[0] - 22, y: H - m[1] - 22, width: 44, height: 44), d["text"] as? String ?? "", 22) }
@@ -280,11 +283,48 @@ final class Voice {
     }
     private func commit() {
         let h = fresh; used = heard
-        if h == drafted { fputs("heard: \(h)\n", stderr); Overlay.me.show(["caption": "\u{201C}\(h)\u{201D}"]); Host.me.say("commit") } else { Voice.command(h) }
+        if !drafted.isEmpty { if h != drafted { Host.me.say("draft \(h)") }; fputs("heard: \(h)\n", stderr); Overlay.me.show(["caption": "\u{201C}\(h)\u{201D}"]); Host.me.say("commit") } else { Voice.command(h) }
         drafted = ""; if heard.count > 1500 { newRound() } }
     private func stop() { guard running else { return }; running = false; timer?.invalidate(); engine.inputNode.removeTap(onBus: 0); engine.stop(); round += 1; req?.endAudio(); req = nil; task?.cancel(); task = nil }
     /// The talk key was released: give the recognizer a moment to finish the last word.
     func end() { guard running, !free else { return }; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { let h = self.fresh; self.stop(); Voice.command(h) } }
+}
+
+// Says replies out loud, with the system voice or a program of your choice that reads text on its input.
+final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
+    static let me = Mouth()
+    let synth = AVSpeechSynthesizer(); var proc: Process?
+    override init() { super.init(); synth.delegate = self }
+    func say(_ t: String) {
+        hush()
+        if let c = ProcessInfo.processInfo.environment["NOGROUND_VOICE_COMMAND"] {
+            let p = Process(), i = Pipe(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", "exec " + c]; p.standardInput = i
+            p.terminationHandler = { _ in Host.me.say("spoke") }
+            do { try p.run(); proc = p; i.fileHandleForWriting.write(t.data(using: .utf8)!); try? i.fileHandleForWriting.close() } catch { fputs("the voice command failed: \(error)\n", stderr) }
+        } else { let u = AVSpeechUtterance(string: t); u.voice = AVSpeechSynthesisVoice(language: "en-US"); u.rate = 0.54; synth.speak(u) }
+    }
+    func hush() { if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }; if let p = proc, p.isRunning { p.terminate() }; proc = nil }
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) { Host.me.say("spoke") }
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) { Host.me.say("spoke") }
+}
+let mic = AVAudioEngine()
+/// Sends the microphone to a speech engine as 16 kHz mono 16-bit sound.
+@_cdecl("ng_microphone") public func ng_microphone(_ pcm: @escaping @convention(c) (UnsafePointer<UInt8>, Int32) -> Void) {
+    AVCaptureDevice.requestAccess(for: .audio) { ok in
+        guard ok else { fputs("voice is off: allow the microphone for noground in System Settings\n", stderr); DispatchQueue.main.async { Overlay.me.show(["caption": "Voice is off. Allow the microphone for noground."]) }; return }
+        let n = mic.inputNode; try? n.setVoiceProcessingEnabled(true) // removes most of our own voice from what is heard
+        let f = n.outputFormat(forBus: 0), to = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+        let one = AVAudioFormat(standardFormatWithSampleRate: f.sampleRate, channels: 1)!
+        guard let conv = AVAudioConverter(from: one, to: to) else { return }
+        n.installTap(onBus: 0, bufferSize: 1024, format: f) { b, _ in
+            guard let m = AVAudioPCMBuffer(pcmFormat: one, frameCapacity: b.frameLength), let src = b.floatChannelData, let out = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(b.frameLength) * 16000 / f.sampleRate) + 32) else { return }
+            m.frameLength = b.frameLength; memcpy(m.floatChannelData![0], src[0], Int(b.frameLength) * 4) // the first channel is the cleaned-up voice
+            var used = false
+            conv.convert(to: out, error: nil) { _, st in if used { st.pointee = .noDataNow; return nil }; used = true; st.pointee = .haveData; return m }
+            if out.frameLength > 0 { out.int16ChannelData![0].withMemoryRebound(to: UInt8.self, capacity: Int(out.frameLength) * 2) { pcm($0, Int32(out.frameLength) * 2) } }
+        }
+        mic.prepare(); do { try mic.start() } catch { fputs("microphone failed: \(error)\n", stderr) }
+    }
 }
 
 // ---- Functions Rust calls ----

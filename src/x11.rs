@@ -98,6 +98,8 @@ impl Platform for X11 {
     fn pointer(&self) -> Option<Pt> { self.c.query_pointer(self.root).ok()?.reply().ok().map(|p| Pt { x: p.root_x as f64, y: p.root_y as f64 }) }
     fn show(&self, v: Value) {
         for k in ["caption", "ask", "done", "label"] { if let (Some(t), true) = (v[k].as_str(), k != "label" || v["confirm"].is_u64()) { println!("{}", if k == "label" { format!("OK to {t}? Type: yes {0}  or  no {0}", v["confirm"]) } else { t.into() }) } }
+        if let Some(t) = v["speak"].as_str() { let c = std::env::var("NOGROUND_VOICE_COMMAND").unwrap_or("spd-say --wait --pipe-mode".into()); let t = t.to_string();
+            std::thread::spawn(move || { if let Ok(mut p) = std::process::Command::new("/bin/sh").args(["-c", &c]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() { let _ = p.stdin.take().map(|mut i| i.write_all(t.as_bytes())); let _ = p.wait(); } }); }
         if let Some(f) = &self.out { let _ = writeln!(f.lock().unwrap(), "{}", serde_json::json!({"t": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64), "v": v})); }
     }
 }

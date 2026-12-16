@@ -9,7 +9,11 @@ noground run [options] \"what to do\"
   --tier NAME       Codex service tier, for example priority
   --url URL         address of a local model, for example http://127.0.0.1:8080/v1
   --apps A,B        only these apps may be used without asking
-  --listen          keep running and take instructions by voice, hands-free (Mac) or typed (Linux)
+  --listen          keep running and take instructions by voice, hands-free
+  --ears NAME       speech engine: parakeet, whisper, apple (Mac), or any command that follows ears/ears.py
+                    (default: parakeet on a Mac and whisper on Linux if ears/setup.sh was run, else apple)
+  --speak           say replies and questions out loud
+  --voice COMMAND   speak with this command instead of the system voice; it gets the text on its input
   --no-ahead        do not teach the model to plan steps it cannot see yet (Mac)
   --no-video        do not show the model recent motion
   --strict          ask before anything that cannot be identified
@@ -28,7 +32,7 @@ fn main() {
     if a.next().as_deref() != Some("run") { println!("{HELP}"); return }
     let (mut task, mut f) = (String::new(), std::collections::HashMap::new());
     while let Some(x) = a.next() {
-        match x.strip_prefix("--") { Some(k @ ("strict" | "no-video" | "no-ahead" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
+        match x.strip_prefix("--") { Some(k @ ("strict" | "no-video" | "no-ahead" | "speak" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
     }
     let g = |k: &str, d: &str| f.get(k).cloned().unwrap_or(d.into());
     let kind = if let Some(p) = f.get("script") { Kind::Script(std::fs::read_to_string(p).expect("script file").split("\n\n").map(|s| format!("{}\n", s.trim_end())).collect()) } else { match g("backend", "claude").as_str() {
@@ -38,17 +42,19 @@ fn main() {
         o => { eprintln!("unknown backend {o}"); std::process::exit(2) }
     } };
     let opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), stateless: matches!(kind, Kind::Local { .. }), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict") },
-        max_turns: g("max-turns", if f.contains_key("listen") { "2000" } else { "200" }).parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), video: !f.contains_key("no-video"), ahead: !f.contains_key("no-ahead"), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: !f.contains_key("listen") };
+        max_turns: g("max-turns", if f.contains_key("listen") { "2000" } else { "200" }).parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), video: !f.contains_key("no-video"), ahead: !f.contains_key("no-ahead"), speak: f.contains_key("speak"), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: !f.contains_key("listen") };
     let (hub, rx) = Hub::new();
     let rec = f.get("record").cloned();
     on_interrupt(hub.tx.clone());
     let listen = f.contains_key("listen");
     if task.is_empty() && !listen { eprintln!("say what to do, or use --listen and speak"); std::process::exit(2) }
-    run(hub, rx, opts, task, rec, listen);
+    let ears = if listen { Some(g("ears", "")) } else { None };
+    if let Some(v) = f.get("voice") { std::env::set_var("NOGROUND_VOICE_COMMAND", v) }
+    run(hub, rx, opts, task, rec, ears);
 }
 
 #[cfg(target_os = "macos")]
-fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, rec: Option<String>, hands_free: bool) {
+fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, rec: Option<String>, ears: Option<String>) {
     use noground::mac::Mac;
     let os = Mac::start(hub.clone(), rec.as_deref());
     std::thread::spawn(move || {
@@ -56,7 +62,17 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
         while hub.latest().is_none() { if t.elapsed().as_secs() > 10 { eprintln!("no picture of the screen; check the Screen Recording permission"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(20)) }
         hub.send(Event::Prepare);
         if !task.is_empty() { hub.send(Event::Task(task)) }
-        if hands_free { Mac::hands_free() }
+        let _ears = ears.and_then(|want| {
+            let pick = if want.is_empty() { "parakeet" } else { &want };
+            if pick == "apple" { Mac::hands_free(); return None }
+            let file = std::env::var("NOGROUND_VOICE_FILE").ok();
+            let from = file.map_or(noground::ears::Source::Pushed, noground::ears::Source::File);
+            let live = matches!(from, noground::ears::Source::Pushed);
+            match noground::ears::engine_command(pick).and_then(|c| noground::ears::listen(hub.clone(), os.clone(), &c, from)) {
+                Ok(e) => { if live { Mac::microphone(e.input.clone()) } Some(e) }
+                Err(m) => { eprintln!("{m}; using Apple's recognizer"); Mac::hands_free(); None }
+            }
+        });
         if let Ok(p) = std::env::var("NOGROUND_PRETEND_USER") { Mac::pretend_user(p) }
         let s = Engine::new(hub, rx, os, opts).run();
         println!("{s:#?}");
@@ -66,12 +82,17 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
     Mac::main_loop();
 }
 #[cfg(target_os = "linux")]
-fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, show: Option<String>, _: bool) {
+fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, show: Option<String>, ears: Option<String>) {
     let os = noground::x11::X11::start(hub.clone(), show.as_deref()).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(3) });
     let t = std::time::Instant::now();
     while hub.latest().is_none() { if t.elapsed().as_secs() > 5 { eprintln!("no picture of the screen"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(10)) }
     hub.send(Event::Prepare);
     if !task.is_empty() { hub.send(Event::Task(task)) }
+    let _ears = ears.and_then(|want| {
+        let pick = if want.is_empty() { "whisper" } else { &want };
+        let from = std::env::var("NOGROUND_VOICE_FILE").map_or(noground::ears::Source::Program("pw-record --rate 16000 --channels 1 --format s16 -".into()), noground::ears::Source::File);
+        noground::ears::engine_command(pick).and_then(|c| noground::ears::listen(hub.clone(), os.clone(), &c, from)).map_err(|m| eprintln!("{m}; type instructions instead")).ok()
+    });
     // Lines typed into the terminal steer the model while it works.
     let h = hub.clone();
     std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop(), "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });

@@ -18,7 +18,14 @@ extern "C" {
     fn ng_show(json: *const c_char);
     fn ng_fake_user(kind: i32);
     fn ng_hands_free();
+    fn ng_microphone(pcm: extern "C" fn(*const u8, i32));
     fn ng_read(p: *const u8, w: i32, h: i32, out: *mut c_char, len: i32);
+}
+static MIC: OnceLock<Arc<std::sync::Mutex<Option<std::process::ChildStdin>>>> = OnceLock::new();
+extern "C" fn pcm(p: *const u8, n: i32) {
+    // SAFETY: the host passes `n` bytes that stay valid for this call.
+    let b = unsafe { std::slice::from_raw_parts(p, n as usize) };
+    if let Some(m) = MIC.get() { if let Some(w) = &mut *m.lock().unwrap() { let _ = std::io::Write::write_all(w, b); } }
 }
 static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
 fn c(s: &str) -> CString { CString::new(s.replace('\0', "")).unwrap() }
@@ -38,6 +45,7 @@ extern "C" fn text(s: *const c_char) {
         "yes" => h.send(Event::Yes(rest.parse().unwrap_or(0))),
         "no" => h.send(Event::No(rest.parse().unwrap_or(0))),
         "resume" => h.send(Event::Resume),
+        "spoke" => { let n = h.now(); h.deaf_until.store(n + 350, std::sync::atomic::Ordering::SeqCst) }
         "draft" => h.send(Event::Draft(rest.into())),
         "commit" => h.send(Event::Commit),
         "steer" => h.send(Event::Steer(rest.into())),
@@ -49,6 +57,8 @@ extern "C" fn text(s: *const c_char) {
 pub struct Mac;
 impl Mac {
     pub fn start(hub: Arc<Hub>, record: Option<&str>) -> Arc<Mac> { let _ = HUB.set(hub); unsafe { ng_start(c(record.unwrap_or("")).as_ptr(), true, frame, user, text) }; Arc::new(Mac) }
+    /// Sends 16 kHz mono sound from the microphone to a speech engine.
+    pub fn microphone(to: Arc<std::sync::Mutex<Option<std::process::ChildStdin>>>) { let _ = MIC.set(to); unsafe { ng_microphone(pcm) } }
     /// Starts listening without a key held down.
     pub fn hands_free() { unsafe { ng_hands_free() } }
     /// For tests: "2500:0,4000:2" moves the mouse as the user after 2.5 s and presses Escape twice after 4 s.

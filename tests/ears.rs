@@ -1,0 +1,25 @@
+use noground::{ears::Meaning, sched::Event::*};
+use serde_json::json;
+
+#[test] fn words_become_the_right_events() {
+    let mut m = Meaning::default();
+    // A sentence that grows: think early, act when it is final.
+    assert_eq!(m.of(&json!({"draft": "Open the settings"}), 0), [Draft("Open the settings".into())]);
+    assert_eq!(m.of(&json!({"final": "Open the settings"}), 0), [Commit]);
+    assert_eq!(m.of(&json!({"draft": "Open the settings"}), 0), [Draft("Open the settings".into())]);
+    assert_eq!(m.of(&json!({"final": "Open the settings and turn on dark mode"}), 0), [Draft("Open the settings and turn on dark mode".into()), Commit]);
+    assert_eq!(m.of(&json!({"final": "Scroll down"}), 0), [Steer("Scroll down".into())]);
+    for s in ["Stop.", "please stop", "Okay, stop!"] { assert_eq!(m.of(&json!({"final": s}), 0), [Stop], "{s}"); }
+    assert_eq!(m.of(&json!({"final": "stop at the second one"}), 0), [Steer("stop at the second one".into())]);
+    assert_eq!(m.of(&json!({"final": "Go on."}), 0), [Resume]);
+    for s in ["Thank you.", "Um", "...", ""] { assert_eq!(m.of(&json!({"final": s}), 0), [], "{s:?}"); }
+}
+#[test] fn answers_count_only_while_a_question_is_open() {
+    let mut m = Meaning::default();
+    assert_eq!(m.of(&json!({"final": "Yes."}), 7), [Yes(7)]); assert_eq!(m.of(&json!({"final": "Send it"}), 7), [Yes(7)]);
+    assert_eq!(m.of(&json!({"final": "No, don\u{2019}t!"}), 7), [No(7)]);
+    assert_eq!(m.of(&json!({"final": "Yes."}), 0), [Steer("Yes.".into())], "nothing was asked, so nothing is approved");
+    // A longer sentence is never an approval, even if it starts with yes, and it does not start anything while the question is open.
+    assert_eq!(m.of(&json!({"draft": "yes but change the subject"}), 7), []);
+    assert_eq!(m.of(&json!({"final": "yes but change the subject"}), 7), [Steer("yes but change the subject".into())]);
+}
