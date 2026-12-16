@@ -38,7 +38,7 @@ While it works:
 - **Say "stop"** to stop, and "yes" or "no" to answer a question.
 - **Enter or Escape** answers a yes/no box. It asks before buttons such as Send, Delete or Pay.
 
-To start by voice instead of a typed task, run it with `--listen` and just talk. Run `ears/setup.sh` once to use a better speech model on your own computer: Parakeet on a Mac, Whisper on Linux. Any other engine works too, as long as it follows `ears/ears.py`.
+To start by voice instead of a typed task, run it with `--listen` and just talk. Run `ears/setup.sh` once to use a better speech model on your own computer: Parakeet, on a Mac or on Linux with an NVIDIA card. Any other engine works too, as long as it follows `ears/ears.py`.
 
 `--speak` reads replies out loud, and `--voice COMMAND` uses any speech program you like for that.
 
@@ -78,7 +78,7 @@ That does not cover everything:
 - On Linux there are no button labels or planning ahead yet, so only the app list and the model's own judgement protect you.
 - Linux means X11 for now. The Wayland desktop is not supported.
 - Codex support is written but has not completed a live run.
-- Voice was tested with recorded computer speech and added noise, not yet with a person in a real room. On Linux the speech engine was tested, but not yet a live microphone.
+- Voice was tested with recorded computer speech and added noise, not yet with a person in a real room. On Linux, spoken commands were tested the same way, not yet with a live microphone.
 - The camera was tested with a made-up video feed, not yet with a real webcam. Spoken replies were tested into a file, not through speakers.
 - Local Qwen 4 connects and aims well, but does not follow the instructions reliably.
 

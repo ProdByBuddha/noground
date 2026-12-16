@@ -2,13 +2,28 @@
   {"draft": "..."}   you paused for a moment; a first guess at what you have said so far
   {"final": "..."}   you stopped talking
   {"stop": "..."}    you said stop; sent at once, without waiting for silence
-Engines: parakeet (Apple silicon, parakeet-mlx), whisper (faster-whisper, NVIDIA or CPU)."""
+Engines: parakeet (Apple silicon, parakeet-mlx; uses parakeet-cuda where MLX is missing), parakeet-cuda (NVIDIA parakeet-tdt-0.6b-v3 through transformers),
+  nemotron (NVIDIA nemotron-speech-streaming-en-0.6b through transformers), whisper (faster-whisper, NVIDIA or CPU)."""
 import argparse, json, re, sys, time
 import numpy as np
 p = argparse.ArgumentParser(); p.add_argument('--engine', default='parakeet'); p.add_argument('--model'); p.add_argument('--device', default='auto')
 p.add_argument('--early', type=float, default=0.22, help='seconds of silence before a draft'); p.add_argument('--end', type=float, default=0.65, help='seconds of silence that end a sentence'); p.add_argument('--stats', action='store_true')
 a = p.parse_args(); R = 16000; N = 480 # 30 ms steps
 if a.engine == 'parakeet':
+    try: import mlx.core
+    except ImportError: a.engine = 'parakeet-cuda'
+if a.engine in ('parakeet-cuda', 'nemotron'):
+    import torch, transformers
+    name = a.model or ('nvidia/parakeet-tdt-0.6b-v3' if a.engine == 'parakeet-cuda' else 'nvidia/nemotron-speech-streaming-en-0.6b')
+    dev = a.device if a.device != 'auto' else ('cuda' if torch.cuda.is_available() else 'cpu')
+    proc = transformers.AutoProcessor.from_pretrained(name)
+    cls = transformers.ParakeetForTDT if a.engine == 'parakeet-cuda' else transformers.NemotronAsrStreamingForRNNT
+    m = cls.from_pretrained(name, dtype=torch.float16 if dev == 'cuda' else torch.float32).to(dev).eval()
+    @torch.inference_mode()
+    def hear(x):
+        f = proc(x, sampling_rate=R, return_tensors='pt').to(dev, m.dtype)
+        return proc.batch_decode(m.generate(**f, max_new_tokens=600).sequences, skip_special_tokens=True)[0].strip()
+elif a.engine == 'parakeet':
     import mlx.core as mx; from parakeet_mlx import from_pretrained; from parakeet_mlx.audio import get_logmel
     m = from_pretrained(a.model or 'mlx-community/parakeet-tdt-0.6b-v3')
     def hear(x): return m.generate(get_logmel(mx.array(x), m.preprocessor_config))[0].text.strip()

@@ -10,8 +10,8 @@ noground run [options] \"what to do\"
   --url URL         address of a local model, for example http://127.0.0.1:8080/v1
   --apps A,B        only these apps may be used without asking
   --listen          keep running and take instructions by voice, hands-free
-  --ears NAME       speech engine: parakeet, whisper, apple (Mac), or any command that follows ears/ears.py
-                    (default: parakeet on a Mac and whisper on Linux if ears/setup.sh was run, else apple)
+  --ears NAME       speech engine: parakeet, whisper, nemotron (Linux), apple (Mac), or any command that follows ears/ears.py
+                    (default: parakeet if ears/setup.sh was run, else apple on a Mac)
   --camera default  also show the model your camera; or a command that writes raw 640x360 BGRA frames
   --always-full     send the full picture every time, even if little changed
   --speak           say replies and questions out loud
@@ -92,7 +92,7 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
     hub.send(Event::Prepare);
     if !task.is_empty() { hub.send(Event::Task(task)) }
     let _ears = ears.and_then(|want| {
-        let pick = if want.is_empty() { "whisper" } else { &want };
+        let pick = if want.is_empty() { "parakeet" } else { &want };
         let from = std::env::var("NOGROUND_VOICE_FILE").map_or(noground::ears::Source::Program("pw-record --rate 16000 --channels 1 --format s16 -".into()), noground::ears::Source::File);
         noground::ears::engine_command(pick).and_then(|c| noground::ears::listen(hub.clone(), os.clone(), &c, from)).map_err(|m| eprintln!("{m}; type instructions instead")).ok()
     });

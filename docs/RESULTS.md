@@ -77,6 +77,8 @@ Sonnet 5.5, effort low, Claude Code 2.1.346 (Linux) and 2.1.348 (Mac). Linux, 30
 | engine | where | words wrong, clean | words wrong, noisy | sentences found of 24 | time per guess |
 |---|---|---|---|---|---|
 | Parakeet TDT 0.6b v3 | Mac | 0.9% | 0.9% | 24 / 24 | about 180 ms |
+| Parakeet TDT 0.6b v3 | Linux, RTX 3090 | 0.5% | 1.4% | 24 / 24 | about 50 ms |
+| Nemotron Speech Streaming 0.6b | Linux, RTX 3090 | 1.9% | 2.3% | 24 / 24 | about 75 ms |
 | Whisper small.en | Linux, RTX 3090 | 2.8% | 4.2% | 24 / 24 | about 40 ms |
 | Apple's on-device recognizer | Mac | 7.0% | 9.9% | 25 / 29 | not measured |
 
