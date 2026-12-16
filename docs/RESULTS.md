@@ -89,3 +89,9 @@ Apple's two recordings ran at the same time, which may have cost it some accurac
 **Time:** 45 second-hand ticks from one look, each released within about 1 ms of the second by noground's own log. Drawing the hand takes a little longer.
 
 **Camera:** a synthetic feed with sensor noise showed four hand signs. Claude named each one once, in order, in 22 looks over 25 s.
+
+## Knowing when to look (December 16, 2026)
+
+noground now learns what normally moves in each part of the screen and the camera picture, and ignores it. On made-up clips (42 for testing, tuned on 28 others) the old rule sent 12.6 needless looks per 10 s of ordinary movement and the new one 0.23. Both caught all 24 events, and the new one pointed at the right place in 24 of 24 against 12 of 24.
+
+Live, with the hand-sign camera feed: all four signs named in two runs out of two, with 14 and 16 looks. Before, it took 22. A first version used 8 looks but missed a sign; `tests/watch.rs` keeps that from coming back.

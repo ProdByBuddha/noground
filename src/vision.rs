@@ -169,16 +169,6 @@ pub fn add_camera(rgb: &mut Vec<u8>, m: &mut Map, now: &Frame, before: &[Frame])
     true
 }
 
-/// Did something move in the room? Compares averages of blocks, so camera noise and slow light changes do not count.
-pub fn camera_moved(a: &Frame, b: &Frame) -> bool {
-    if (a.w, a.h) != (b.w, b.h) { return true }
-    let (nx, ny) = (32, 18); let (bw, bh) = (a.w / nx, a.h / ny);
-    let mean = |f: &Frame, i: usize, j: usize| { let (mut s, mut n) = (0i32, 0); for y in (j * bh..(j + 1) * bh).step_by(4) { for x in (i * bw..(i + 1) * bw).step_by(4) { let c = f.at(x, y); s += c[0] as i32 + c[1] as i32 + c[2] as i32; n += 3 } } s / n.max(1) };
-    let d: Vec<i32> = (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))).map(|(i, j)| mean(b, i, j) - mean(a, i, j)).collect();
-    let mut sorted = d.clone(); sorted.sort(); let light = sorted[sorted.len() / 2]; // the whole room getting brighter is not movement
-    d.iter().filter(|x| (*x - light).abs() > 14).count() * 50 > d.len()
-}
-
 pub fn jpeg(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut v = vec![];
     jpeg_encoder::Encoder::new(&mut v, 80).encode(rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).expect("encoding to memory");

@@ -10,6 +10,7 @@ pub const QUIET: Ms = 35;        // once the screen reacts to our actions, it mu
 pub const QUIET_MAX: Ms = 300;   // ...but never wait longer than this, even if nothing reacted
 pub const GAP_MIN: Ms = 500;     // shortest gap between turns when the model is only waiting
 pub const GAP_MAX: Ms = 8000;
+pub const MURMUR: Ms = 4000;     // look at ordinary movement no more often than this
 pub const POKE: Ms = 15000;      // look again after this long even if nothing changed
 pub const DRAIN_MAX: Ms = 2000;  // an interrupted session must end its turn within this
 pub const SILENT_MAX: Ms = 20000; // a session that says nothing for this long is dead
@@ -35,7 +36,8 @@ pub enum Event {
     Task(String), Steer(String),
     Draft(String), Commit,                     // words still being spoken: think about them now, act only once they are final
     Resume, UserInput, Stop, Yes(u32), No(u32),
-    Changed,                                   // the screen changed enough to matter
+    Changed,                                   // something on the screen moved
+    News,                                      // ...and it is something that does not always move
     Delta(usize, Vec<u8>), End(usize, bool), Dead(usize), Warm(usize),
     Checked { act: u32, fresh: bool, verdict: Verdict },
     Done(u32),                                 // the actuator finished (or aborted) this action
@@ -72,7 +74,7 @@ impl Default for Cfg { fn default() -> Self { Cfg { warm_at: 30, retire_at: 40, 
 pub struct State {
     pub mode: Mode, pub epoch: u32, pub slots: [Slot; 2], pub active: usize, pub cfg: Cfg,
     pub held: bool, pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub memory: Memory,
-    drafted: Option<(String, bool)>, parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
+    drafted: Option<(String, bool)>, parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, news: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
     next: Next, gap: Ms, got: u32, ran: u32, pending: Vec<String>, fresh_slot: bool, frame: u32,
 }
 
@@ -80,7 +82,7 @@ impl State {
     pub fn new(cfg: Cfg) -> Self {
         let s = Slot { st: St::Cold, epoch: 0, used: 0, since: 0 };
         State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, memory: Memory::default(),
-            held: false, drafted: None, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, changed_at: 0, acted_at: 0, sent_at: 0,
+            held: false, drafted: None, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, news: false, changed_at: 0, acted_at: 0, sent_at: 0,
             next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0 }
     }
 
@@ -150,6 +152,7 @@ impl State {
             },
             No(id) => if self.mode == Mode::Confirm(id) { self.cancel(Some("the user said no to your last action".into()), now, out); self.mode = Mode::Run },
             Changed => { self.dirty = true; self.changed_at = now }
+            News => { self.news = true; self.dirty = true }
             Warm(i) => if self.slots[i].st == St::Warming { self.slots[i].st = St::Ready; self.slots[i].since = now },
             Delta(i, b) => {
                 self.slots[i].since = now;
@@ -281,6 +284,7 @@ impl State {
         for p in self.pending.drain(..) { if !(whole && p.starts_with("TASK: ")) { st += "\n"; st += &p } }
         if whole { st = format!("{}\n{st}", self.handoff()) }
         self.slots[a] = Slot { st: St::Busy, epoch: self.epoch, used: self.slots[a].used + 1, since: now };
+        self.news = false;
         (self.fresh_slot, self.dirty, self.free, self.acted, self.ended, self.got, self.ran, self.sent_at, self.next) = (false, false, false, false, false, 0, 0, now, Next::Settle);
         out.push(Effect::Send { slot: a, epoch: self.epoch, status: st });
     }
@@ -309,7 +313,8 @@ impl State {
         match self.next {
             Next::Now => true,
             Next::Settle => quiet,
-            Next::Change => quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap || now.saturating_sub(self.sent_at) >= POKE,
+            // Small or ordinary movement can wait a few seconds; news cannot. Constant movement elsewhere must not hold news back.
+            Next::Change => self.news && now.saturating_sub(self.sent_at) >= GAP_MIN || quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap.max(MURMUR) || now.saturating_sub(self.sent_at) >= POKE,
             Next::At(t) | Next::Until(t) => now >= t,
         }
     }

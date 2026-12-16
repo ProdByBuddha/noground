@@ -2,7 +2,7 @@
 import subprocess, shutil, pathlib, os, sys
 root = pathlib.Path(__file__).parent.parent; tmp = root/'target/mutants'
 shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(parents=True)
-for f in ('src','tests'): shutil.copytree(root/f, tmp/f)
+for f in ('src','tests','ears'): shutil.copytree(root/f, tmp/f, ignore=shutil.ignore_patterns('.venv','__pycache__'))
 for f in ('Cargo.toml','Cargo.lock'): shutil.copy(root/f, tmp/f)
 if (root/'build.rs').exists(): shutil.copy(root/'build.rs', tmp); shutil.copytree(root/'mac', tmp/'mac')
 src = (root/'src/sched.rs').read_text()

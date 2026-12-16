@@ -21,6 +21,7 @@ fn events(w: &World) -> Vec<(String, E, World)> {
     add("commit".into(), E::Commit, &|_| {});
     add("task".into(), E::Task("t".into()), &|_| {});
     add("changed".into(), E::Changed, &|_| {});
+    add("news".into(), E::News, &|_| {});
     for dt in [300, 21000] { add(format!("tick{dt}"), E::Tick, &move |w| w.now += dt) }
     for i in 0..2 {
         if w.warm[i] { add(format!("warm{i}"), E::Warm(i), &move |w| w.warm[i] = false) }

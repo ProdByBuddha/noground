@@ -11,3 +11,4 @@ pub mod engine;
 pub mod text;
 pub mod ears;
 pub mod camera;
+pub mod watch;
