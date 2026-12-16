@@ -1,0 +1,297 @@
+// The macOS side of noground: screen capture, input, accessibility, the overlay, the recorder and push-to-talk.
+// It makes no decisions. Rust calls the ng_* functions and gets frames, user input and text back through three callbacks.
+import AppKit
+import ScreenCaptureKit
+import AVFoundation
+import Speech
+import ApplicationServices
+
+typealias FrameFn = @convention(c) (UnsafePointer<UInt8>, Int32, Int32, Int32) -> Void
+typealias UserFn = @convention(c) (Int32) -> Void
+typealias TextFn = @convention(c) (UnsafePointer<CChar>) -> Void
+
+let kTag: Int64 = 0x6E6F67726E64 // marks events we made, so the watcher can tell them from the user's
+let orange = NSColor(srgbRed: 1, green: 0x4D/255.0, blue: 0, alpha: 1)
+let paper = NSColor(srgbRed: 0xF4/255.0, green: 0xF1/255.0, blue: 0xEA/255.0, alpha: 1)
+let ink = NSColor(srgbRed: 0x0B/255.0, green: 0x0B/255.0, blue: 0x0E/255.0, alpha: 1)
+
+final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputDelegate {
+    static let me = Host()
+    var onFrame: FrameFn!, onUser: UserFn!, onText: TextFn!
+    var scale = 2.0, size = CGSize.zero
+    var stream: SCStream?, recorder: SCStream?, recording: SCRecordingOutput?
+    let source = CGEventSource(stateID: .privateState)
+    let q = DispatchQueue(label: "ng.frames", qos: .userInteractive)
+    var recordPath = "", recordDone: (() -> Void)?
+
+    func say(_ s: String) { s.withCString { onText($0) } }
+
+    func start() {
+        let s = NSScreen.main!
+        scale = s.backingScaleFactor; size = s.frame.size
+        Overlay.me.open(on: s)
+        Watcher.me.start()
+        // Let the overlay window reach the window server first, so it can be left out of the capture.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Task { do { try await self.capture() } catch { fputs("capture failed: \(error)\n", stderr); exit(3) } } }
+    }
+    func capture() async throws {
+        let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let d = c.displays.first { $0.displayID == CGMainDisplayID() } ?? c.displays[0]
+        let mine = c.applications.filter { $0.processID == getpid() }
+        let cfg = SCStreamConfiguration()
+        cfg.width = Int(size.width * scale); cfg.height = Int(size.height * scale)
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 240) // asking for exactly 60 delivered 30 on a 120 Hz display
+        cfg.showsCursor = false; cfg.queueDepth = 4; cfg.colorSpaceName = CGColorSpace.sRGB
+        let st = SCStream(filter: SCContentFilter(display: d, excludingApplications: mine, exceptingWindows: []), configuration: cfg, delegate: self)
+        try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
+        try await st.startCapture()
+        stream = st
+        if !recordPath.isEmpty { // a second stream that keeps the overlay and the pointer, for demo videos
+            let r = SCStreamConfiguration()
+            r.width = cfg.width; r.height = cfg.height; r.minimumFrameInterval = CMTime(value: 1, timescale: 60); r.showsCursor = true
+            let rs = SCStream(filter: SCContentFilter(display: d, excludingApplications: [], exceptingWindows: []), configuration: r, delegate: self)
+            let rc = SCRecordingOutputConfiguration(); rc.outputURL = URL(fileURLWithPath: recordPath); rc.videoCodecType = .hevc; rc.outputFileType = .mov
+            let ro = SCRecordingOutput(configuration: rc, delegate: self)
+            try rs.addRecordingOutput(ro); try await rs.startCapture()
+            recorder = rs; recording = ro
+        }
+    }
+    func stream(_ s: SCStream, didOutputSampleBuffer b: CMSampleBuffer, of t: SCStreamOutputType) {
+        guard t == .screen, let a = CMSampleBufferGetSampleAttachmentsArray(b, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let raw = a.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete, let p = b.imageBuffer else { return }
+        CVPixelBufferLockBaseAddress(p, .readOnly); defer { CVPixelBufferUnlockBaseAddress(p, .readOnly) }
+        guard let m = CVPixelBufferGetBaseAddress(p) else { return }
+        onFrame(m.assumingMemoryBound(to: UInt8.self), Int32(CVPixelBufferGetWidth(p)), Int32(CVPixelBufferGetHeight(p)), Int32(CVPixelBufferGetBytesPerRow(p)))
+    }
+    func stream(_ s: SCStream, didStopWithError e: Error) { fputs("capture stopped: \(e)\n", stderr); onUser(1) }
+    func recordingOutputDidFinishRecording(_ r: SCRecordingOutput) { recordDone?() }
+    func quit() {
+        let end = { DispatchQueue.main.async { NSApp.stop(nil); NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)!, atStart: true) } }
+        guard let r = recorder else { return end() }
+        recordDone = end
+        Task { try? await r.stopCapture() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { end() }
+    }
+}
+
+// Sees the user's own mouse and keyboard. Escape twice stops everything; anything else hands control back to the user.
+final class Watcher {
+    static let me = Watcher()
+    var tap: CFMachPort?, lastEsc = 0.0, moved = 0.0, movedAt = 0.0, talking = false
+    var confirm: Int? // set while a yes/no box is open; Enter and Escape then answer it
+    func start() {
+        let kinds: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .keyDown, .flagsChanged]
+        let mask = kinds.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+        tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask, callback: { _, t, e, _ in Watcher.me.see(t, e) ? nil : Unmanaged.passUnretained(e) }, userInfo: nil)
+        guard let tap else { fputs("cannot watch for your input; refusing to run without a way to stop\n", stderr); exit(4) }
+        let th = Thread { CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes); CGEvent.tapEnable(tap: tap, enable: true); CFRunLoopRun() }
+        th.qualityOfService = .userInteractive; th.start()
+    }
+    /// Returns true to swallow the event.
+    func see(_ t: CGEventType, _ e: CGEvent) -> Bool {
+        if t == .tapDisabledByTimeout || t == .tapDisabledByUserInput { if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return false }
+        if e.getIntegerValueField(.eventSourceUserData) == kTag { return false }
+        let now = ProcessInfo.processInfo.systemUptime, key = e.getIntegerValueField(.keyboardEventKeycode), f = e.flags
+        if t == .flagsChanged { // hold right Option to talk
+            if key == 61 { let on = f.contains(.maskAlternate); if on != talking { talking = on; DispatchQueue.main.async { on ? Voice.me.begin() : Voice.me.end() } } }
+            return false
+        }
+        if t == .keyDown {
+            if key == 53 { if now - lastEsc < 0.4 { Host.me.onUser(1); lastEsc = 0; return true }; lastEsc = now }
+            if let id = confirm, key == 36 || key == 53 { confirm = nil; Host.me.say(key == 36 ? "yes \(id)" : "no \(id)"); DispatchQueue.main.async { Overlay.me.closeBox() }; return true }
+            if key == 49 && f.contains(.maskControl) && f.contains(.maskAlternate) { DispatchQueue.main.async { Overlay.me.typeHere() }; return true } // Ctrl+Option+Space
+            if Overlay.me.typing { return false }
+        }
+        if t == .mouseMoved { // ignore a bumped desk: it takes 12 points within a fifth of a second
+            if now - movedAt > 0.2 { moved = 0 }
+            movedAt = now; moved += hypot(e.getDoubleValueField(.mouseEventDeltaX), e.getDoubleValueField(.mouseEventDeltaY))
+            if moved < 12 { return false }
+        }
+        Host.me.onUser(0)
+        return false
+    }
+}
+
+// Draws on top of everything, ignores the mouse, and is left out of what the model sees.
+final class Overlay: NSObject, NSTextFieldDelegate {
+    static let me = Overlay()
+    var win: NSPanel!, root: CALayer!, hud: CATextLayer!, pill: CALayer!, eye: CAShapeLayer!, caption: CATextLayer!, box: CALayer?
+    var input: NSPanel?, typing = false, H = 0.0, W = 0.0, live = ["label": "", "per_s": 0, "actions": 0, "turns": 0, "tokens": 0, "react": 0] as [String: Any], hold: DispatchWorkItem?
+    final class Key: NSPanel { override var canBecomeKey: Bool { true } }
+
+    func font(_ s: CGFloat, _ w: NSFont.Weight = .semibold) -> NSFont { NSFont.monospacedDigitSystemFont(ofSize: s, weight: w) }
+    func open(on s: NSScreen) {
+        H = s.frame.height; W = s.frame.width
+        win = NSPanel(contentRect: s.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        win.level = .screenSaver; win.isOpaque = false; win.backgroundColor = .clear; win.ignoresMouseEvents = true; win.hasShadow = false
+        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]; win.hidesOnDeactivate = false
+        let v = NSView(frame: s.frame); v.wantsLayer = true; win.contentView = v; root = v.layer!
+        pill = CALayer(); pill.backgroundColor = ink.withAlphaComponent(0.92).cgColor; pill.cornerRadius = 17; pill.frame = CGRect(x: W/2 - 250, y: H - 78, width: 500, height: 34); root.addSublayer(pill)
+        let m = CAShapeLayer(); m.path = mark(); m.fillColor = orange.cgColor; m.frame = CGRect(x: 14, y: 8, width: 21, height: 18); pill.addSublayer(m)
+        hud = text("noground", 13, paper); hud.frame = CGRect(x: 44, y: 8, width: 450, height: 18); pill.addSublayer(hud)
+        eye = CAShapeLayer(); eye.strokeColor = orange.withAlphaComponent(0.8).cgColor; eye.fillColor = nil; eye.lineWidth = 2; eye.lineDashPattern = [10, 6]; root.addSublayer(eye)
+        caption = text("", 20, paper); caption.alignmentMode = .center; caption.isWrapped = true; caption.backgroundColor = ink.withAlphaComponent(0.88).cgColor; caption.cornerRadius = 12; caption.opacity = 0; root.addSublayer(caption)
+        win.orderFrontRegardless()
+        draw()
+    }
+    func mark() -> CGPath { // the logo, flipped for AppKit
+        let p = CGMutablePath(), k = 0.145; func P(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x*k, y: (124 - y)*k) }
+        p.move(to: P(0,0)); p.addLine(to: P(42,0)); p.addLine(to: P(42,14)); p.addCurve(to: P(84,-4), control1: P(52,3), control2: P(66,-4)); p.addCurve(to: P(144,59), control1: P(120,-4), control2: P(144,21))
+        for (x,y) in [(144,124),(101,124),(86,91),(120,89),(42,28),(42,124),(0,124)] { p.addLine(to: P(Double(x),Double(y))) }
+        p.closeSubpath(); return p
+    }
+    func text(_ s: String, _ size: CGFloat, _ c: NSColor) -> CATextLayer { let t = CATextLayer(); t.string = s; t.font = font(size); t.fontSize = size; t.foregroundColor = c.cgColor; t.contentsScale = Host.me.scale; t.actions = ["contents": NSNull(), "string": NSNull(), "bounds": NSNull(), "position": NSNull()]; return t }
+    func draw() {
+        let l = live["label"] as? String ?? "", n = { (k: String) in (self.live[k] as? NSNumber)?.intValue ?? 0 }
+        let name = l == "REFLEX" ? "REFLEX (set by model)" : l
+        hud.string = name.isEmpty ? "noground   ready" : "\(name)   \(n("per_s"))/s   \(n("actions")) actions   \(n("turns")) looks   \(n("tokens")/1000)k tokens"
+    }
+    func show(_ d: [String: Any]) {
+        CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
+        if let h = d["hud"] as? [String: Any] { for (k, v) in h { if k == "label", (v as? String) == "" { continue }; live[k] = v }; draw() }
+        if let e = d["eye"] as? [Double] { eye.path = CGPath(roundedRect: CGRect(x: e[0], y: H - e[1] - e[3], width: e[2], height: e[3]), cornerWidth: 10, cornerHeight: 10, transform: nil) }
+        if let p = d["tap"] as? [Double] { ripple(p[0], H - p[1], d["label"] as? String == "REFLEX") }
+        if let t = d["caption"] as? String { speak(t, 4) }
+        if let t = d["ask"] as? String { speak(t + "\n(hold right Option to answer, or press Ctrl+Option+Space to type)", 600) }
+        if let t = d["done"] as? String { speak(t.isEmpty ? "Done" : t, 5) }
+        if d["state"] as? String == "stopped" { speak("Stopped", 2); closeBox() }
+        if let id = d["confirm"] as? Int { askBox(d["label"] as? String ?? ""); Watcher.me.confirm = id } else if d["hud"] != nil, Watcher.me.confirm == nil { closeBox() }
+        if let m = d["mark"] as? [Double] { note(CGRect(x: m[0] - 22, y: H - m[1] - 22, width: 44, height: 44), d["text"] as? String ?? "", 22) }
+        if let b = d["box"] as? [[Double]], b.count == 2 { note(CGRect(x: b[0][0], y: H - b[1][1], width: b[1][0] - b[0][0], height: b[1][1] - b[0][1]), d["text"] as? String ?? "", 8) }
+    }
+    func fade(_ l: CALayer, _ secs: Double, grow: CGFloat? = nil) {
+        l.opacity = 0
+        let a = CABasicAnimation(keyPath: "opacity"); a.fromValue = 1; a.toValue = 0; a.duration = secs; l.add(a, forKey: "o")
+        if let g = grow { let s = CABasicAnimation(keyPath: "transform.scale"); s.fromValue = 0.3; s.toValue = g; s.duration = secs; s.timingFunction = CAMediaTimingFunction(name: .easeOut); l.add(s, forKey: "s") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + secs) { l.removeFromSuperlayer() }
+    }
+    func ripple(_ x: Double, _ y: Double, _ reflex: Bool) {
+        let r = CAShapeLayer(); r.frame = CGRect(x: x - 26, y: y - 26, width: 52, height: 52); r.path = CGPath(ellipseIn: r.bounds.insetBy(dx: 3, dy: 3), transform: nil)
+        r.strokeColor = (reflex ? paper : orange).cgColor; r.fillColor = orange.withAlphaComponent(0.25).cgColor; r.lineWidth = 3; root.addSublayer(r); fade(r, 0.45, grow: 1.1)
+    }
+    func note(_ r: CGRect, _ s: String, _ radius: CGFloat) {
+        let b = CAShapeLayer(); b.frame = r; b.path = CGPath(roundedRect: CGRect(origin: .zero, size: r.size), cornerWidth: min(radius, r.width/2), cornerHeight: min(radius, r.height/2), transform: nil); b.strokeColor = orange.cgColor; b.fillColor = nil; b.lineWidth = 3; root.addSublayer(b)
+        let t = text(s, 15, ink); t.backgroundColor = orange.cgColor; t.cornerRadius = 6; t.alignmentMode = .center
+        let w = (s as NSString).size(withAttributes: [.font: font(15)]).width + 16; t.frame = CGRect(x: min(max(8, r.midX - w/2), W - w - 8), y: r.minY - 28 < 8 ? r.maxY + 6 : r.minY - 28, width: w, height: 22); root.addSublayer(t)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.fade(b, 0.4); self.fade(t, 0.4) }
+    }
+    func speak(_ s: String, _ secs: Double) {
+        hold?.cancel()
+        let w = min(900, W - 80), r = (s as NSString).boundingRect(with: CGSize(width: w - 32, height: 400), options: .usesLineFragmentOrigin, attributes: [.font: font(20)])
+        let cw = r.width + 40; caption.string = s; caption.frame = CGRect(x: (W - cw)/2, y: 110, width: cw, height: r.height + 10); caption.opacity = 1
+        let h = DispatchWorkItem { self.caption.opacity = 0 }; hold = h; DispatchQueue.main.asyncAfter(deadline: .now() + secs, execute: h)
+    }
+    func askBox(_ l: String) {
+        closeBox()
+        let b = CALayer(); b.backgroundColor = ink.cgColor; b.borderColor = orange.cgColor; b.borderWidth = 2; b.cornerRadius = 16; b.frame = CGRect(x: W/2 - 260, y: H/2 - 60, width: 520, height: 120)
+        let t = text("OK to \(l)?", 20, paper); t.alignmentMode = .center; t.frame = CGRect(x: 16, y: 66, width: 488, height: 28); b.addSublayer(t)
+        let u = text("Enter = yes     Escape = no", 15, orange); u.alignmentMode = .center; u.frame = CGRect(x: 16, y: 26, width: 488, height: 22); b.addSublayer(u)
+        root.addSublayer(b); box = b
+    }
+    func closeBox() { Watcher.me.confirm = nil; box?.removeFromSuperlayer(); box = nil }
+    func typeHere() {
+        if let i = input { i.close(); input = nil; typing = false; return }
+        let p = Key(contentRect: NSRect(x: W/2 - 300, y: 180, width: 600, height: 48), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.level = .screenSaver; p.backgroundColor = ink; p.hasShadow = true
+        let f = NSTextField(frame: NSRect(x: 16, y: 10, width: 568, height: 28)); f.isBordered = false; f.drawsBackground = false; f.focusRingType = .none; f.textColor = paper; f.font = font(18); f.placeholderString = "Tell noground what to do"; f.target = self; f.action = #selector(entered(_:))
+        p.contentView!.addSubview(f); input = p; typing = true; p.makeKeyAndOrderFront(nil); p.makeFirstResponder(f)
+    }
+    @objc func entered(_ f: NSTextField) { let s = f.stringValue; input?.close(); input = nil; typing = false; Voice.command(s) }
+}
+
+// Push to talk. Speech is recognized on this Mac; if that is not possible it stays off.
+final class Voice {
+    static let me = Voice()
+    let engine = AVAudioEngine(), rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    var req: SFSpeechAudioBufferRecognitionRequest?, task: SFSpeechRecognitionTask?, heard = ""
+    static func command(_ raw: String) {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines); if s.isEmpty { return }
+        let k = s.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if k == "stop" { return Host.me.onUser(1) }
+        if let id = Watcher.me.confirm {
+            if ["yes", "do it", "send it", "go ahead", "yeah"].contains(k) { Overlay.me.closeBox(); return Host.me.say("yes \(id)") }
+            if ["no", "cancel", "don't"].contains(k) { Overlay.me.closeBox(); return Host.me.say("no \(id)") }
+        }
+        if ["go on", "continue", "resume"].contains(k) { return Host.me.say("resume") }
+        Overlay.me.show(["caption": "“\(s)”"]); Host.me.say("steer \(s)")
+    }
+    func begin() {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized, let rec, rec.supportsOnDeviceRecognition else { SFSpeechRecognizer.requestAuthorization { _ in }; return }
+        let r = SFSpeechAudioBufferRecognitionRequest(); r.requiresOnDeviceRecognition = true; r.shouldReportPartialResults = true; req = r; heard = ""
+        let n = engine.inputNode; n.installTap(onBus: 0, bufferSize: 1024, format: n.outputFormat(forBus: 0)) { b, _ in r.append(b) }
+        task = rec.recognitionTask(with: r) { res, err in
+            if let res { self.heard = res.bestTranscription.formattedString; if res.isFinal { self.finish() } } else if err != nil { self.finish() }
+        }
+        engine.prepare(); try? engine.start(); Overlay.me.show(["caption": "Listening"])
+    }
+    func end() { guard req != nil else { return }; engine.inputNode.removeTap(onBus: 0); engine.stop(); req?.endAudio(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { self.finish() } }
+    func finish() { guard req != nil else { return }; req = nil; task?.cancel(); task = nil; let h = heard; DispatchQueue.main.async { Voice.command(h) } }
+}
+
+// ---- Functions Rust calls ----
+@_cdecl("ng_start") public func ng_start(_ rec: UnsafePointer<CChar>, _ steer: Bool, _ f: @escaping @convention(c) (UnsafePointer<UInt8>, Int32, Int32, Int32) -> Void, _ u: @escaping @convention(c) (Int32) -> Void, _ t: @escaping @convention(c) (UnsafePointer<CChar>) -> Void) {
+    Host.me.onFrame = f; Host.me.onUser = u; Host.me.onText = t; Host.me.recordPath = String(cString: rec)
+    NSApplication.shared.setActivationPolicy(.accessory)
+    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.08)
+    Host.me.start()
+}
+@_cdecl("ng_loop") public func ng_loop() { NSApp.run() }
+@_cdecl("ng_quit") public func ng_quit() { DispatchQueue.main.async { Host.me.quit() } }
+@_cdecl("ng_scale") public func ng_scale() -> Double { Host.me.scale }
+@_cdecl("ng_pointer") public func ng_pointer(_ x: UnsafeMutablePointer<Double>, _ y: UnsafeMutablePointer<Double>) { let p = CGEvent(source: nil)?.location ?? .zero; x.pointee = p.x; y.pointee = p.y }
+func post(_ e: CGEvent?) { guard let e else { return }; e.setIntegerValueField(.eventSourceUserData, value: kTag); e.post(tap: .cghidEventTap) }
+@_cdecl("ng_mouse") public func ng_mouse(_ kind: Int32, _ x: Double, _ y: Double, _ b: Int32, _ n: Int32) {
+    let r = b == 1, t: CGEventType = kind == 0 ? .mouseMoved : kind == 3 ? .leftMouseDragged : kind == 1 ? (r ? .rightMouseDown : .leftMouseDown) : (r ? .rightMouseUp : .leftMouseUp)
+    let e = CGEvent(mouseEventSource: Host.me.source, mouseType: t, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: r ? .right : .left)
+    e?.flags = []; if n > 0 { e?.setIntegerValueField(.mouseEventClickState, value: Int64(n)) }
+    post(e)
+}
+@_cdecl("ng_scroll") public func ng_scroll(_ x: Double, _ y: Double, _ dy: Int32, _ dx: Int32) { let e = CGEvent(scrollWheelEvent2Source: Host.me.source, units: .line, wheelCount: 2, wheel1: -dy * 3, wheel2: -dx * 3, wheel3: 0); e?.location = CGPoint(x: x, y: y); post(e) }
+let codes: [String: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,"c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,"4":21,"6":22,"5":23,"=":24,"9":25,"7":26,"-":27,"8":28,"0":29,"]":30,"o":31,"u":32,"[":33,"i":34,"p":35,"enter":36,"l":37,"j":38,"'":39,"k":40,";":41,"\\":42,",":43,"/":44,"n":45,"m":46,".":47,"tab":48,"space":49,"`":50,"backspace":51,"esc":53,"star":67,"plus":69,"f5":96,"f6":97,"f7":98,"f3":99,"f8":100,"f9":101,"f11":103,"f10":109,"f12":111,"home":115,"pgup":116,"delete":117,"f4":118,"end":119,"f2":120,"pgdn":121,"f1":122,"left":123,"right":124,"down":125,"up":126]
+@_cdecl("ng_key") public func ng_key(_ name: UnsafePointer<CChar>, _ down: Bool, _ m: Int32) {
+    guard let c = codes[String(cString: name)] else { return }
+    let e = CGEvent(keyboardEventSource: Host.me.source, virtualKey: c, keyDown: down); var f: CGEventFlags = []
+    for (i, x) in [CGEventFlags.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn].enumerated() where m & (1 << Int32(i)) != 0 { f.insert(x) }
+    if [115,116,117,119,121,123,124,125,126].contains(c) { f.insert(.maskSecondaryFn) }
+    if [123,124,125,126].contains(c) { f.insert(.maskNumericPad) }
+    e?.flags = f; post(e)
+}
+@_cdecl("ng_text") public func ng_text(_ s: UnsafePointer<CChar>) {
+    let u = Array(String(cString: s).utf16)
+    for d in [true, false] { let e = CGEvent(keyboardEventSource: Host.me.source, virtualKey: 0, keyDown: d); e?.flags = []; e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); post(e) }
+}
+func attr(_ e: AXUIElement, _ k: String) -> CFTypeRef? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil }
+func element(_ v: CFTypeRef?) -> AXUIElement? { guard let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }; return (v as! AXUIElement) }
+func labels(_ e: AXUIElement) -> [String] { [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].compactMap { attr(e, $0) as? String }.filter { !$0.isEmpty } }
+@_cdecl("ng_probe") public func ng_probe(_ x: Double, _ y: Double, _ focus: Bool, _ out: UnsafeMutablePointer<CChar>, _ len: Int32) {
+    var d: [String: Any] = [:]; let sys = AXUIElementCreateSystemWide(); var el: AXUIElement?
+    if focus { el = element(attr(sys, kAXFocusedUIElementAttribute)) } else { AXUIElementCopyElementAtPosition(sys, Float(x), Float(y), &el) }
+    var pid: pid_t = 0
+    if let e = el {
+        AXUIElementGetPid(e, &pid)
+        let role = attr(e, kAXRoleAttribute) as? String ?? ""; d["role"] = role
+        d["secure"] = attr(e, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole
+        var l = labels(e)
+        // A label inside a button is often a separate piece of text, so look at what it is and at its button.
+        if !focus, role == "AXStaticText", let v = attr(e, kAXValueAttribute) as? String { l.append(v) }
+        var p = element(attr(e, kAXParentAttribute))
+        for _ in 0..<2 { if let q = p, ["AXButton", "AXMenuItem", "AXLink", "AXPopUpButton", "AXMenuButton"].contains(attr(q, kAXRoleAttribute) as? String ?? "") { l += labels(q) }; p = p.flatMap { element(attr($0, kAXParentAttribute)) } }
+        d["labels"] = l
+        if focus, let w = element(attr(e, kAXWindowAttribute)), let b = element(attr(w, kAXDefaultButtonAttribute)) { d["default"] = labels(b).first ?? "" }
+    } else if focus { pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0 }
+    d["app"] = NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""
+    let s = (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    _ = s.withCString { strlcpy(out, $0, Int(len)) }
+}
+@_cdecl("ng_show") public func ng_show(_ j: UnsafePointer<CChar>) {
+    guard let d = (try? JSONSerialization.jsonObject(with: Data(bytes: j, count: strlen(j)))) as? [String: Any] else { return }
+    DispatchQueue.main.async { Overlay.me.show(d) }
+}
+
+// For tests only: an event without our tag, exactly as if the user had made it. 0 = move the mouse, 1 = Enter, 2 = Escape twice, 3 = Escape once.
+@_cdecl("ng_fake_user") public func ng_fake_user(_ k: Int32) {
+    func key(_ c: CGKeyCode) { for d in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: d)?.post(tap: .cghidEventTap); usleep(20000) } }
+    if k == 0 { let p = CGEvent(source: nil)?.location ?? .zero; for i in 1...8 { let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: p.x + Double(i*5), y: p.y), mouseButton: .left); e?.setIntegerValueField(.mouseEventDeltaX, value: 5); e?.post(tap: .cghidEventTap); usleep(8000) } }
+    if k == 1 { key(36) }; if k == 3 { key(53) }; if k == 2 { key(53); key(53) }
+}

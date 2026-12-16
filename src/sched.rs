@@ -1,0 +1,300 @@
+//! The scheduler: one pure function, `State::step(event, now)`, that decides what happens next.
+//! It never chooses an action. It runs, holds or drops the lines the model wrote.
+//! No I/O, threads or clocks, so tests/checker.rs can explore every order of events on this exact code.
+
+use crate::grammar::{Action, Line, Parser};
+use std::collections::VecDeque;
+
+pub type Ms = u64;
+pub const QUIET: Ms = 35;        // once the screen reacts to our actions, it must be still this long before we look again
+pub const QUIET_MAX: Ms = 300;   // ...but never wait longer than this, even if nothing reacted
+pub const GAP_MIN: Ms = 500;     // shortest gap between turns when the model is only waiting
+pub const GAP_MAX: Ms = 8000;
+pub const POKE: Ms = 15000;      // look again after this long even if nothing changed
+pub const DRAIN_MAX: Ms = 2000;  // an interrupted session must end its turn within this
+pub const SILENT_MAX: Ms = 20000; // a session that says nothing for this long is dead
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Mode { Idle, Run, Takeover, Confirm(u32), Ask, Stop }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum St { Cold, Warming, Ready, Busy, Drain }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Slot { pub st: St, pub epoch: u32, pub used: u32, pub since: Ms }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Act { pub id: u32, pub epoch: u32, pub action: Action, pub free: bool, pub reflex: bool }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Verdict { Allow, Confirm(String), Refuse(String) }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Event {
+    Prepare,                                   // open a session before there is a task, so the first reply is fast
+    Task(String), Steer(String), Resume, UserInput, Stop, Yes(u32), No(u32),
+    Changed,                                   // the screen changed enough to matter
+    Delta(usize, Vec<u8>), End(usize, bool), Dead(usize), Warm(usize),
+    Checked { act: u32, fresh: bool, verdict: Verdict },
+    Done(u32),                                 // the actuator finished (or aborted) this action
+    Reflex { epoch: u32, at: crate::grammar::P }, ReflexOver { epoch: u32, fired: u32 },
+    Until, Tick,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Effect {
+    Send { slot: usize, epoch: u32, status: String }, Interrupt(usize), Spawn(usize, String), Kill(usize),
+    Check(Act), Inject(Act), AskConfirm(u32, String), Show(Action),
+    Arm { epoch: u32, action: Action }, Disarm, Look(crate::grammar::P), WatchUntil(crate::grammar::P, u16),
+    Epoch(u32),                                // published to the actuator; anything older is void
+    Halt(bool), Ask(String), Finished(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Phase { Checking, Confirming, Injecting }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Next { Settle, Change, At(Ms), Until(Ms), Now } // when the next look at the screen is due
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Memory { pub task: String, pub standing: Vec<String>, pub notes: Vec<String>, pub recent: VecDeque<String> }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Cfg { pub warm_at: u32, pub retire_at: u32, pub rotate: bool,
+    /// The model keeps no history, so every turn carries the task and recent actions.
+    pub stateless: bool }
+impl Default for Cfg { fn default() -> Self { Cfg { warm_at: 30, retire_at: 40, rotate: true, stateless: false } } }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct State {
+    pub mode: Mode, pub epoch: u32, pub slots: [Slot; 2], pub active: usize, pub cfg: Cfg,
+    pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub memory: Memory,
+    parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
+    next: Next, gap: Ms, got: u32, ran: u32, pending: Vec<String>, fresh_slot: bool, frame: u32,
+}
+
+impl State {
+    pub fn new(cfg: Cfg) -> Self {
+        let s = Slot { st: St::Cold, epoch: 0, used: 0, since: 0 };
+        State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, memory: Memory::default(),
+            parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, changed_at: 0, acted_at: 0, sent_at: 0,
+            next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0 }
+    }
+
+    pub fn step(&mut self, ev: Event, now: Ms) -> Vec<Effect> {
+        let mut out = vec![];
+        self.on(ev, now, &mut out);
+        self.pump(now, &mut out);
+        out
+    }
+
+    /// Voids everything in flight. `why` is told to the model on its next turn.
+    fn cancel(&mut self, why: Option<String>, now: Ms, out: &mut Vec<Effect>) {
+        self.epoch += 1;
+        out.push(Effect::Epoch(self.epoch));
+        for i in 0..2 { if self.slots[i].st == St::Busy { self.slots[i].st = St::Drain; self.slots[i].since = now; out.push(Effect::Interrupt(i)) } }
+        self.queue.clear();
+        self.parser.reset();
+        if self.armed.take().is_some() { out.push(Effect::Disarm) }
+        // An injection already handed to the actuator stays in `exec` until it reports back: it may be releasing a button.
+        if !matches!(self.exec, Some((_, Phase::Injecting))) { self.exec = None }
+        self.pending.extend(why);
+        self.ended = true;
+        self.next = Next::Now;
+        self.gap = GAP_MIN;
+    }
+
+    fn on(&mut self, ev: Event, now: Ms, out: &mut Vec<Effect>) {
+        use Event::*;
+        match ev {
+            Prepare => if self.slots[self.active].st == St::Cold { self.spawn(self.active, now, out) },
+            Task(t) => {
+                if self.mode != Mode::Idle { self.cancel(None, now, out) }
+                self.memory = Memory { task: t.clone(), ..Default::default() };
+                self.pending = vec![format!("TASK: {t}")];
+                self.fresh_slot = false; // the task line itself is the whole context
+                (self.mode, self.next, self.ended, self.got, self.ran) = (Mode::Run, Next::Now, true, 0, 0);
+                out.push(Effect::Halt(false));
+            }
+            Steer(t) => if matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_) | Mode::Takeover) {
+                self.memory.standing.push(t.clone());
+                self.cancel(Some(format!("USER: {t}")), now, out);
+                self.mode = Mode::Run;
+            },
+            UserInput => if matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) {
+                self.cancel(Some("the user took the mouse or keyboard, then handed it back".into()), now, out);
+                self.mode = Mode::Takeover;
+            },
+            Resume => if self.mode == Mode::Takeover { self.mode = Mode::Run; self.next = Next::Now },
+            Stop => { self.cancel(None, now, out); self.mode = Mode::Stop; self.pending.clear(); out.push(Effect::Halt(true)) }
+            Yes(id) => if self.mode == Mode::Confirm(id) {
+                if let Some((a, p @ Phase::Confirming)) = &mut self.exec { if a.id == id && a.epoch == self.epoch { *p = Phase::Injecting; out.push(Effect::Inject(a.clone())) } }
+                self.mode = Mode::Run;
+            },
+            No(id) => if self.mode == Mode::Confirm(id) { self.cancel(Some("the user said no to your last action".into()), now, out); self.mode = Mode::Run },
+            Changed => { self.dirty = true; self.changed_at = now }
+            Warm(i) => if self.slots[i].st == St::Warming { self.slots[i].st = St::Ready; self.slots[i].since = now },
+            Delta(i, b) => {
+                self.slots[i].since = now;
+                if self.slots[i].st == St::Busy && self.slots[i].epoch == self.epoch {
+                    let lines = self.parser.feed(&b);
+                    self.take(i, lines, now, out);
+                }
+            }
+            End(i, normal) => match self.slots[i].st {
+                St::Busy => {
+                    self.slots[i].st = St::Ready;
+                    if self.slots[i].epoch == self.epoch {
+                        let tail = self.parser.finish(normal);
+                        self.ended = true;
+                        if !normal { self.pending.push("your reply was cut off; its last unfinished line did not run".into()) }
+                        self.take(i, tail.into_iter().collect(), now, out);
+                        if self.got == 0 { self.next = Next::Change }
+                    }
+                }
+                St::Drain => self.slots[i].st = St::Ready,
+                _ => {}
+            },
+            Dead(i) => self.lost(i, now, out),
+            Checked { act, fresh, verdict } => {
+                let Some((a, Phase::Checking)) = &self.exec else { return };
+                if a.id != act || a.epoch != self.epoch { return }
+                let a = a.clone();
+                if !fresh && !a.free { let s = format!("did {}/{} stale: the screen changed under \"{}\"", self.ran, self.got, a.action.encode()); return self.cancel(Some(s), now, out) }
+                match verdict {
+                    Verdict::Allow => { out.push(Effect::Inject(a.clone())); self.exec = Some((a, Phase::Injecting)) }
+                    Verdict::Confirm(l) => { self.mode = Mode::Confirm(a.id); out.push(Effect::AskConfirm(a.id, l)); self.exec = Some((a, Phase::Confirming)) }
+                    Verdict::Refuse(w) => self.cancel(Some(format!("refused \"{}\": {w}", a.action.encode())), now, out),
+                }
+            }
+            Done(id) => if matches!(&self.exec, Some((a, Phase::Injecting)) if a.id == id) {
+                let (a, _) = self.exec.take().unwrap();
+                if a.epoch == self.epoch && !a.reflex { self.ran += 1; self.acted = true; self.gap = GAP_MIN; self.log(&a.action) }
+                self.acted_at = now;
+            },
+            Reflex { epoch, at } => if self.mode == Mode::Run && self.armed == Some(epoch) && epoch == self.epoch && self.exec.is_none() && self.queue.is_empty() {
+                let a = self.act(Action::Click(at, 1), true);
+                out.push(Effect::Check(a.clone()));
+                self.exec = Some((a, Phase::Checking));
+            },
+            ReflexOver { epoch, fired } => if self.armed == Some(epoch) { self.armed = None; self.pending.push(format!("reflex over: fired {fired}")); self.next = Next::Now },
+            Until => if matches!(self.next, Next::Until(_)) { self.next = Next::Now },
+            Tick => for i in 0..2 {
+                let s = &self.slots[i];
+                let age = now.saturating_sub(s.since);
+                if (s.st == St::Drain && age > DRAIN_MAX) || (matches!(s.st, St::Busy | St::Warming) && age > SILENT_MAX) { out.push(Effect::Kill(i)); self.lost(i, now, out) }
+            },
+        }
+    }
+
+    fn lost(&mut self, i: usize, now: Ms, out: &mut Vec<Effect>) {
+        let live = self.slots[i].st == St::Busy && self.slots[i].epoch == self.epoch;
+        self.slots[i] = Slot { st: St::Cold, epoch: 0, used: 0, since: now };
+        if live { self.cancel(Some("the connection dropped mid-reply".into()), now, out) }
+        if i == self.active { self.fresh_slot = true; if self.slots[1 - i].st == St::Ready { self.active = 1 - i } }
+    }
+
+    fn act(&mut self, action: Action, reflex: bool) -> Act {
+        self.next_id += 1;
+        Act { id: self.next_id, epoch: self.epoch, action, free: self.free || reflex, reflex }
+    }
+
+    fn take(&mut self, slot: usize, lines: Vec<Line>, now: Ms, out: &mut Vec<Effect>) {
+        for l in lines {
+            match l {
+                Line::Bad(s) => return self.cancel(Some(format!("did {}/{} bad \"{s}\"", self.ran, self.got + 1)), now, out),
+                Line::Prose => {}
+                Line::Act(Action::Free) => self.free = true,
+                Line::Act(a) => {
+                    let y = a.yields();
+                    self.got += 1;
+                    let a = self.act(a, false);
+                    self.queue.push_back(a);
+                    if y { // nothing after a yield counts
+                        self.parser.reset();
+                        self.ended = true;
+                        if self.slots[slot].st == St::Busy { self.slots[slot].st = St::Drain; self.slots[slot].since = now; out.push(Effect::Interrupt(slot)) }
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn log(&mut self, a: &Action) { self.memory.recent.push_back(a.encode()); if self.memory.recent.len() > 10 { self.memory.recent.pop_front(); } }
+
+    /// Starts whatever can start now: the next action, a new turn, or a standby session.
+    fn pump(&mut self, now: Ms, out: &mut Vec<Effect>) {
+        while self.mode == Mode::Run && self.exec.is_none() {
+            let Some(a) = self.queue.pop_front() else { break };
+            debug_assert_eq!(a.epoch, self.epoch);
+            if a.action.is_input() { out.push(Effect::Check(a.clone())); self.exec = Some((a, Phase::Checking)); break }
+            self.ran += 1;
+            match a.action.clone() {
+                Action::Look(p) => { out.push(Effect::Look(p)); self.next = Next::Now }
+                Action::Wait(None) => { self.next = Next::Change; if !self.acted { self.gap = (self.gap * 2).min(GAP_MAX) } }
+                Action::Wait(Some(n)) => self.next = Next::At(now + n as Ms),
+                Action::Until(p, n) => { out.push(Effect::WatchUntil(p, n)); self.next = Next::Until(now + n as Ms) }
+                Action::Ask(t) => { self.memory.recent.push_back(format!("ask {t}")); self.mode = Mode::Ask; out.push(Effect::Ask(t)) }
+                Action::Done(t) => { self.mode = Mode::Idle; self.queue.clear(); if self.armed.take().is_some() { out.push(Effect::Disarm) } out.push(Effect::Finished(t)) }
+                Action::Off => if self.armed.take().is_some() { out.push(Effect::Disarm) },
+                Action::Note(t) => self.memory.notes.push(t),
+                h @ Action::Hit { .. } => { self.log(&h); self.armed = Some(self.epoch); out.push(Effect::Arm { epoch: self.epoch, action: h }) }
+                a => out.push(Effect::Show(a)),
+            }
+        }
+        if !matches!(self.mode, Mode::Run) { return }
+        // Keep a standby session warming before the active one gets long.
+        let (a, b) = (self.active, 1 - self.active);
+        if self.cfg.rotate && self.slots[a].used >= self.cfg.warm_at && self.slots[b].st == St::Cold { self.spawn(b, now, out) }
+        if self.slots[a].st == St::Cold { self.spawn(a, now, out) }
+        if !self.due(now) { return }
+        if self.slots[a].used >= self.cfg.retire_at && self.slots[b].st == St::Ready {
+            out.push(Effect::Kill(a));
+            self.slots[a] = Slot { st: St::Cold, epoch: 0, used: 0, since: now };
+            self.active = b;
+            self.fresh_slot = true;
+        }
+        let a = self.active;
+        if self.slots[a].st != St::Ready { return }
+        self.frame += 1;
+        let mut st = format!("f{}", self.frame);
+        if self.got > 0 && !self.pending.iter().any(|p| p.starts_with("did ")) { st += &format!(" did {}/{}", self.ran, self.got) }
+        let whole = self.fresh_slot || self.cfg.stateless;
+        for p in self.pending.drain(..) { if !(whole && p.starts_with("TASK: ")) { st += "\n"; st += &p } }
+        if whole { st = format!("{}\n{st}", self.handoff()) }
+        self.slots[a] = Slot { st: St::Busy, epoch: self.epoch, used: self.slots[a].used + 1, since: now };
+        (self.fresh_slot, self.dirty, self.free, self.acted, self.ended, self.got, self.ran, self.sent_at, self.next) = (false, false, false, false, false, 0, 0, now, Next::Settle);
+        out.push(Effect::Send { slot: a, epoch: self.epoch, status: st });
+    }
+
+    fn spawn(&mut self, i: usize, now: Ms, out: &mut Vec<Effect>) {
+        self.slots[i] = Slot { st: St::Warming, epoch: 0, used: 0, since: now };
+        out.push(Effect::Spawn(i, self.handoff()));
+    }
+
+    pub fn handoff(&self) -> String {
+        let m = &self.memory;
+        let mut s = format!("TASK: {}", m.task);
+        for t in &m.standing { s += &format!("\nUSER (earlier): {t}") }
+        for t in &m.notes { s += &format!("\nYOUR NOTE: {t}") }
+        if !m.recent.is_empty() { s += &format!("\nRECENT ACTIONS: {}", m.recent.iter().cloned().collect::<Vec<_>>().join(" | ")) }
+        s
+    }
+
+    /// Is it time to show the model the screen again?
+    fn due(&self, now: Ms) -> bool {
+        if !self.ended || self.exec.is_some() || !self.queue.is_empty() { return false }
+        if self.next == Next::Now { return true }
+        if self.armed.is_some() { return false } // local code is handling the screen until the reflex ends
+        let reacted = !self.acted || self.changed_at > self.acted_at;
+        let quiet = reacted && now.saturating_sub(self.changed_at) >= QUIET || now.saturating_sub(self.acted_at) >= QUIET_MAX;
+        match self.next {
+            Next::Now => true,
+            Next::Settle => quiet,
+            Next::Change => quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap || now.saturating_sub(self.sent_at) >= POKE,
+            Next::At(t) | Next::Until(t) => now >= t,
+        }
+    }
+    pub fn can_send(&self, now: Ms) -> bool { self.mode == Mode::Run && self.slots[self.active].st == St::Ready && self.due(now) }
+}

@@ -1,0 +1,102 @@
+# noground
+
+![noground](media/logo/noground-logo.png)
+
+A frontier model using your computer in real time, on the subscription you already pay for.
+
+noground shows Claude (or GPT through Codex) a small picture of your screen and runs what it writes back, line by line, as the words arrive. There are no tool calls and no API keys. The model makes every decision; local code only carries them out, pauses them or refuses them.
+
+https://github.com/tcmartin/noground/raw/main/media/final/noground-wide.mp4
+
+## What you need
+
+- A Mac with Apple silicon on macOS 15 or later, or Linux with an X11 screen
+- [Claude Code](https://claude.com/claude-code), signed in to a paid Claude plan
+- Rust, and Xcode's command line tools on a Mac
+
+It sends a picture about once a second while it works, so it uses your plan's allowance quickly. `--max-turns` sets a limit.
+
+## Use it
+
+Build it first (see [Build and test](#build-and-test)). On a Mac, open it once and allow **noground** under Accessibility and Screen Recording in System Settings, Privacy & Security.
+
+```bash
+open dist/noground.app --args run "Open my notes and make a packing list for Duluth"
+```
+
+On Linux (X11):
+
+```bash
+target/release/noground run "Fill in this form from the note on the left"
+```
+
+While it works:
+- **Move your mouse** to take over. Say or type "go on" to hand back.
+- **Escape twice** stops everything.
+- **Hold right Option** to talk, or press **Ctrl+Option+Space** to type. (Mac)
+- **Enter or Escape** answers a yes/no box. It asks before buttons such as Send, Delete or Pay.
+
+`noground --help` lists the options. Start with `--apps "Google Chrome"` so it has to ask before touching anything else.
+
+**Your screen goes to the model.** Every picture shows the whole main display, including other windows. Close what you don't want sent.
+
+## How it gets fast
+
+| label | what happens | measured (Linux, Sonnet 5.5) |
+|---|---|---|
+| MODEL | a new look before every action | 90 landed clicks a minute |
+| BATCH | many actions from one look | 60 clicks in 0.84 s |
+| REFLEX | the model boxes something and says "click this wherever it appears"; local code does it | 1,156 to 1,698 landed clicks a minute |
+
+Full numbers, conditions and the comparison with Skydive are in [docs/RESULTS.md](docs/RESULTS.md).
+
+Why it is cheap: nothing is sent while the screen is still, an action costs about three tokens because points are plain digits, and one reply can hold dozens of actions.
+
+## What is checked, and what is not
+
+A checker runs the real scheduler through every order of events up to eight steps deep (34 million steps) and confirms, among other things, that nothing runs after you take over or stop, that no action runs on a screen that changed under it, and that a paused action runs only after your yes. Thirteen bugs planted on purpose are all caught.
+
+That does not cover everything:
+- The pause before risky buttons depends on the button having a readable label. Icon-only buttons, games and canvases have none. Use `--strict` to be asked about those too.
+- On Linux there are no labels yet, so only the app list and the model's own judgement protect you.
+- Linux means X11 for now. The Wayland desktop is not supported.
+- Codex support is written but has not completed a live run.
+- Voice on the Mac is written but has not been tested with a real voice.
+- Local Qwen 4 connects and aims well, but does not follow the instructions reliably.
+
+## Build and test
+
+```bash
+cargo test --release
+```
+```bash
+python3 scripts/mutate.py
+```
+```bash
+cargo build --release && scripts/build-app.sh target/release/noground
+```
+```bash
+python3 tests/mac_live.py
+```
+
+## Reshoot the demos
+
+On the Linux box, with the virtual screen running (`linux/screen.sh start`):
+
+```bash
+python3 scripts/demo.py chase
+```
+
+The others are `grid`, `form`, `paint` and `2048`. Copy `runs/demo-*` to `media/raw/`, then:
+
+```bash
+python3 scripts/edit.py media/final/noground-wide.mp4
+```
+
+Add `--tall` for the vertical cut and `--music FILE` for sound.
+
+## License
+
+MIT. The Poppins font in `media/` is under the SIL Open Font License.
+
+An independent project, not affiliated with Anthropic or OpenAI.

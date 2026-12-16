@@ -1,0 +1,41 @@
+<!doctype html><meta charset="utf-8"><title>noground arena</title>
+<style>
+html,body{margin:0;height:100%;background:#0B0B0E;color:#F4F1EA;font:500 18px/1.2 -apple-system,Inter,"DejaVu Sans",sans-serif;overflow:hidden;user-select:none;cursor:default}
+#hud{position:fixed;left:0;right:0;top:0;height:56px;display:flex;gap:36px;align-items:center;padding:0 24px;border-bottom:1px solid #2a2a30;font-variant-numeric:tabular-nums}
+#hud b{color:#FF4D00;font-size:24px}
+#field{position:fixed;left:0;right:0;top:57px;bottom:0}
+.t{position:absolute;border-radius:50%;background:#FF4D00;transform:translate(-50%,-50%)}
+.t.off{background:#26262c}
+</style>
+<div id="hud"><span>hits <b id="h">0</b></span><span>misses <b id="m">0</b></span><span>per minute <b id="r">0</b></span><span>best second <b id="p">0</b></span><span id="s"></span></div><div id="field"></div>
+<script>
+// Modes: ?mode=moving (one target drifts, jumps when hit; copies OpenAI's description of its click test)
+//        ?mode=jump   (one still target, jumps when hit)
+//        ?mode=grid   (&n=60 still targets on screen at once; tests burst clicking)
+//        ?mode=react  (target appears after a random 0.8-2.5 s blank; measures reaction)
+// &secs=30 &size=64 &seed=1 &speed=120 (px/s) &post=http://127.0.0.1:PORT/result
+const q=new URLSearchParams(location.search),mode=q.get('mode')||'moving',secs=+(q.get('secs')||30),size=+(q.get('size')||64),
+ speed=+(q.get('speed')||120),n=+(q.get('n')||60),post=q.get('post');
+let seed=+(q.get('seed')||1);const rnd=()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+const F=document.getElementById('field'),$=i=>document.getElementById(i);
+let T=[],t0=null,done=false,ev=[],hits=[],miss=0;
+const W=()=>F.clientWidth,H=()=>F.clientHeight,now=()=>performance.now();
+function mk(){const e=document.createElement('div');e.className='t';e.style.width=e.style.height=size+'px';F.append(e);return{e,x:0,y:0,vx:0,vy:0,on:true,born:now()}}
+function put(t,x,y){t.x=x;t.y=y;t.e.style.left=x+'px';t.e.style.top=y+'px'}
+function place(t){put(t,size+rnd()*(W()-2*size),size+rnd()*(H()-2*size));const a=rnd()*6.283;t.vx=Math.cos(a)*speed;t.vy=Math.sin(a)*speed;t.born=now();t.on=true;t.e.style.display=''}
+function later(t){t.on=false;t.e.style.display='none';setTimeout(()=>{if(!done)place(t)},800+rnd()*1700)}
+if(mode==='grid'){const c=Math.ceil(Math.sqrt(n*W()/H())),r=Math.ceil(n/c);for(let i=0;i<n;i++){const t=mk();put(t,(i%c+.5)*W()/c,(Math.floor(i/c)+.5)*H()/r);T.push(t)}}
+else{const t=mk();T.push(t);mode==='react'?later(t):place(t)}
+F.addEventListener('pointerdown',e=>{
+ if(done)return;const t=now(),x=e.clientX,y=e.clientY-57;if(t0===null)t0=t;
+ const k=T.find(k=>k.on&&Math.hypot(k.x-x,k.y-y)<=size/2);ev.push([+(t-t0).toFixed(1),x,y,k?1:0]);
+ if(!k){miss++;$('m').textContent=miss;return}
+ hits.push({t:t-t0,react:t-k.born});$('h').textContent=hits.length;
+ if(mode==='grid'){k.on=false;k.e.classList.add('off');if(T.every(k=>!k.on))finish()}else mode==='react'?later(k):place(k)});
+function peak(){let b=0,j=0;for(let i=0;i<hits.length;i++){while(hits[i].t-hits[j].t>=1000)j++;b=Math.max(b,i-j+1)}return b}
+function summary(){const el=mode==='grid'&&done?(hits.length?hits.at(-1).t:0):t0===null?0:Math.min(now()-t0,secs*1e3),r=hits.map(h=>h.react).sort((a,b)=>a-b);
+ return{mode,secs,size,speed,n,hits:hits.length,misses:miss,elapsed_ms:Math.round(el),hits_per_min:el?+(hits.length*60000/el).toFixed(1):0,best_second:peak(),median_react_ms:r.length?Math.round(r[r.length>>1]):null,viewport:[innerWidth,innerHeight]}}
+function finish(){if(done)return;done=true;window.result=summary();$('s').textContent='done';if(post)fetch(post,{method:'POST',mode:'no-cors',body:JSON.stringify({...result,events:ev})})}
+let last=now();(function f(){const t=now(),d=(t-last)/1e3;last=t;if(!done){if(mode==='moving')for(const k of T){let x=k.x+k.vx*d,y=k.y+k.vy*d;if(x<size||x>W()-size)k.vx*=-1;if(y<size||y>H()-size)k.vy*=-1;put(k,Math.max(size,Math.min(W()-size,x)),Math.max(size,Math.min(H()-size,y)))}
+ const s=summary();$('r').textContent=Math.round(s.hits_per_min);$('p').textContent=s.best_second;if(t0!==null&&t-t0>secs*1e3)finish()}requestAnimationFrame(f)})();
+</script>

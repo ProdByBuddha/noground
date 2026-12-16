@@ -1,0 +1,152 @@
+use noground::{backend::*, grammar::{Action, Line, Parser, P}, keyguard::*, safety::*, sched::Verdict, vision::*};
+use proptest::prelude::*;
+use std::sync::{mpsc, Arc};
+
+struct Img { w: usize, h: usize, px: Vec<u8> }
+impl Img {
+    fn new(w: usize, h: usize, c: [u8; 3]) -> Self { Img { w, h, px: [c[0], c[1], c[2], 255].repeat(w * h) } }
+    fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: [u8; 3]) { for j in y..y + h { for i in x..x + w { self.px[(j * self.w + i) * 4..][..3].copy_from_slice(&c) } } }
+    fn disc(&mut self, cx: i32, cy: i32, r: i32, c: [u8; 3]) { for j in -r..=r { for i in -r..=r { if i * i + j * j <= r * r { let k = ((cy + j) as usize * self.w + (cx + i) as usize) * 4; self.px[k..k + 3].copy_from_slice(&c) } } } }
+    fn frame(&self, t: u64) -> Frame { Frame { w: self.w, h: self.h, t, px: Arc::new(self.px.clone()) } }
+}
+const BG: [u8; 3] = [14, 11, 11];
+const ORANGE: [u8; 3] = [0, 77, 255];
+const BLUE: [u8; 3] = [230, 90, 20];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+    #[test] fn points_land_where_they_look(sw in 64usize..8000, sh in 64usize..6000, cx in 0.0..8000.0f64, cy in 0.0..6000.0f64, x in 0u16..1000, y in 0u16..1000) {
+        let m = Map::layout(sw, sh, Pt { x: cx, y: cy });
+        prop_assert!(m.w <= 999 && m.h <= 999 && m.src.x + m.src.w <= sw && m.src.y + m.src.h <= sh);
+        if let Some(s) = m.to_screen(P { x, y }) {
+            prop_assert!(s.x >= 0.0 && s.y >= 0.0 && s.x < sw as f64 && s.y < sh as f64);
+            if (y as usize) < m.over.h { let b = m.to_overview(s); prop_assert!(b.x.abs_diff(x) <= 1 && b.y.abs_diff(y) <= 1) }
+        } else { prop_assert!(y as usize >= m.over.h || x as usize >= m.over.w) }
+    }
+    #[test] fn no_key_ever_reaches_a_model(k in "[A-Z_]{1,24}", v in ".{0,20}") {
+        let out = child_env([(k, v), ("OPENAI_API_KEY".into(), "x".into()), ("ANTHROPIC_API_KEY".into(), "x".into()), ("CLAUDE_CODE_OAUTH_TOKEN".into(), "x".into()), ("ANTHROPIC_BASE_URL".into(), "x".into()), ("HOME".into(), "/h".into())]);
+        prop_assert!(out.iter().all(|(k, _)| !k.contains("KEY") && !k.contains("TOKEN") && !k.contains("SECRET") && !k.contains("ANTHROPIC") && !k.contains("OPENAI")));
+        prop_assert!(out.iter().any(|(k, _)| k == "HOME"));
+    }
+}
+#[test] fn retina_layout_matches_the_design() {
+    let m = Map::layout(3024, 1964, Pt { x: 1512.0, y: 982.0 });
+    assert_eq!((m.w, m.h, m.over.h), (768, 791, 499));
+    assert_eq!(m.to_screen(P { x: 100, y: 500 }), None); // the gutter
+    assert_eq!(m.to_screen(P { x: 0, y: 503 }), Some(Pt { x: m.src.x as f64 + 0.5, y: m.src.y as f64 + 0.5 }));
+}
+#[test] fn thousandths_cover_the_same_picture() {
+    let mut m = Map::layout(1600, 900, Pt { x: 800.0, y: 450.0 }); m.thousandths = true;
+    let q = m.to_screen(P { x: 500, y: (200 * 1000 / m.h) as u16 }).unwrap();
+    assert!((q.x - 800.0).abs() < 3.0 && (q.y - 200.0 * 900.0 / m.over.h as f64).abs() < 5.0, "{q:?}");
+    for x in [0, 999] { for y in [0, 999] { assert!(m.to_screen(P { x, y }).is_some(), "corner {x},{y}") } }
+}
+#[test] fn compose_shows_the_screen_and_a_sharp_crop() {
+    let mut i = Img::new(3024, 1964, BG); i.rect(1500, 960, 40, 40, ORANGE);
+    let f = i.frame(0); let m = Map::layout(f.w, f.h, Pt { x: 1520.0, y: 980.0 });
+    let out = compose(&f, &m, None);
+    let at = |p: P| { let k = (p.y as usize * m.w + p.x as usize) * 3; [out[k], out[k + 1], out[k + 2]] };
+    assert_eq!(at(m.to_overview(Pt { x: 1520.0, y: 980.0 })), [255, 77, 0]);
+    let crop = P { x: (1520 - m.src.x) as u16, y: (m.crop.y + 980 - m.src.y) as u16 };
+    assert_eq!(at(crop), [255, 77, 0]);
+    assert!(jpeg(&out, m.w, m.h).len() < 120_000);
+}
+#[test] fn guard_allows_only_what_the_model_saw() {
+    let mut i = Img::new(800, 600, BG); i.rect(100, 100, 60, 30, ORANGE);
+    let at = Pt { x: 130.0, y: 115.0 }; let far = Pt { x: 600.0, y: 400.0 };
+    let mut g = Guard::new(i.frame(0), 1.0);
+    assert_eq!(g.check(&i.frame(10), at), Fresh::Yes);
+    let mut moved = Img::new(800, 600, BG); moved.rect(300, 300, 60, 30, ORANGE);
+    assert_eq!(g.check(&moved.frame(20), at), Fresh::Stale, "the button is gone");
+    assert_eq!(g.check(&moved.frame(20), far), Fresh::Yes, "nothing changed over there");
+    // Our own click changes the button. Wait for it to settle, then accept the new look, then notice later changes.
+    g.acted(at, 100); i.rect(100, 100, 60, 30, BLUE);
+    assert_eq!(g.check(&i.frame(120), at), Fresh::Wait);
+    assert_eq!(g.check(&i.frame(151), at), Fresh::Yes);
+    assert_eq!(g.check(&moved.frame(400), at), Fresh::Stale);
+}
+#[test] fn small_flickers_are_not_worth_a_turn() {
+    let a = Img::new(1512, 982, BG); let mut b = Img::new(1512, 982, BG); b.rect(500, 500, 2, 18, [255; 3]);
+    assert!(!material_change(&a.frame(0), &b.frame(1)), "a caret");
+    b.rect(500, 500, 120, 60, [255; 3]);
+    assert!(material_change(&a.frame(0), &b.frame(1)), "a button");
+}
+#[test] fn reflex_finds_the_pattern_anywhere_and_ignores_decoys() {
+    let mut i = Img::new(3024, 1964, BG); i.disc(700, 700, 64, ORANGE);
+    let p = Pattern::new(&i.frame(0), Rect { x: 636, y: 636, w: 129, h: 129 }).unwrap();
+    for (x, y) in [(90, 90), (1501, 977), (2900, 1850), (333, 1234)] {
+        let mut j = Img::new(3024, 1964, BG); j.disc((x + 900) % 2800 + 100, 400, 64, BLUE); j.disc(x, y, 64, ORANGE);
+        let f = j.frame(1); let t = std::time::Instant::now(); let r = p.find(&f).expect("found"); let ms = t.elapsed().as_secs_f64() * 1e3;
+        assert!((r.x - x as f64).hypot(r.y - y as f64) < 20.0, "{x},{y} gave {r:?}");
+        println!("find {ms:.1} ms");
+        if !cfg!(debug_assertions) { assert!(ms < 25.0, "too slow: {ms}") }
+    }
+    let mut d = Img::new(3024, 1964, BG); d.disc(700, 700, 64, BLUE);
+    assert_eq!(p.find(&d.frame(1)), None, "a decoy is not the target");
+    assert_eq!(p.find(&Img::new(3024, 1964, BG).frame(1)), None, "an empty screen has no target");
+    assert!(Pattern::new(&Img::new(800, 600, BG).frame(0), Rect { x: 0, y: 0, w: 50, h: 50 }).is_none(), "a blank patch is refused");
+}
+/// Regression, December 15: a still target was lost forever when it landed between the search's grid steps.
+#[test] fn reflex_finds_every_pixel_alignment() {
+    for (r, loose) in [(64, 0), (64, 14), (40, 5), (12, 2)] {
+        let mut i = Img::new(1400, 900, BG); i.disc(503, 407, r, ORANGE);
+        let side = (2 * (r + loose) + 1) as usize;
+        let p = Pattern::new(&i.frame(0), Rect { x: (503 - r - loose) as usize, y: (407 - r - loose) as usize, w: side, h: side }).unwrap();
+        let mut lost = vec![];
+        for dy in 0..17 { for dx in 0..17 {
+            let (x, y) = (300 + dx, 600 + dy); let mut j = Img::new(1400, 900, BG); j.disc(x, y, r, ORANGE); j.disc(1000, 200, r, BLUE);
+            match p.find(&j.frame(1)) { Some(q) if (q.x - x as f64).hypot(q.y - y as f64) < (r as f64 / 2.0) => {} o => lost.push((dx, dy, o)) }
+        } }
+        assert!(lost.is_empty(), "radius {r}, {loose} px of slack: lost {} of 289, e.g. {:?}", lost.len(), &lost[..lost.len().min(3)]);
+    }
+}
+fn act(s: &str) -> Action { match Parser::default().feed(format!("{s}\n").as_bytes()).remove(0) { Line::Act(a) => a, b => panic!("{b:?}") } }
+#[test] fn risky_things_pause_and_ordinary_things_do_not() {
+    let t = |app: &str, l: &str| Target { app: app.into(), role: "AXButton".into(), labels: vec![l.into()], ..Default::default() };
+    let pol = Policy::default(); let ask = |a: &str, t: &Target| matches!(classify(&act(a), t, &pol), Verdict::Confirm(_));
+    for l in ["Send", "Send ⌘↩", "Delete…", "Move to Trash", "Place Order", "Don’t Save", "Post", "Pay $4.00", "Log in"] { assert!(ask("100100", &t("X", l)), "{l}") }
+    for l in ["Sender", "Cancel", "Compose", "Sort by date", "Postpone", "Display", "New Game", "Deleted items"] { assert!(!ask("100100", &t("X", l)), "{l}") }
+    assert!(!ask("100100", &t("X", &"please send the report to Dana before you delete anything from the shared folder".repeat(2))), "long text is content");
+    for (a, app) in [(r"t hello\n", "Messages"), ("k enter", "Slack"), ("k cmd+enter", "Safari"), ("k cmd+delete", "Finder")] { assert!(ask(a, &Target { app: app.into(), ..Default::default() }), "{a} in {app}") }
+    for (a, app) in [("k enter", "Safari"), ("t hello", "Messages"), ("k tab", "Mail")] { assert!(!ask(a, &Target { app: app.into(), ..Default::default() }), "{a} in {app}") }
+    let pw = Target { secure_field: true, ..Default::default() };
+    for a in ["t hunter2", "k h u n"] { assert!(matches!(classify(&act(a), &pw, &pol), Verdict::Refuse(_)), "{a}") }
+    let only = Policy { apps: vec!["TextEdit".into()], strict: false };
+    assert!(matches!(classify(&act("100100"), &t("Safari", "x"), &only), Verdict::Confirm(_)));
+    assert_eq!(classify(&act("100100"), &t("TextEdit", "x"), &only), Verdict::Allow);
+}
+#[test] fn only_logins_and_own_computers() {
+    use serde_json::json;
+    assert!(claude_ok(&json!({"apiKeySource":"none"})).is_ok());
+    for v in [json!({"apiKeySource":"ANTHROPIC_API_KEY"}), json!({})] { assert!(claude_ok(&v).is_err()) }
+    assert!(codex_ok(&json!({"account":{"type":"chatgpt"}})).is_ok());
+    for v in [json!({"account":{"type":"apiKey"}}), json!({"account":null})] { assert!(codex_ok(&v).is_err()) }
+    for h in ["localhost", "127.0.0.1", "192.168.1.5", "100.101.2.3", "[::1]"] { assert!(local_host_ok(h), "{h}") }
+    for h in ["api.openai.com", "8.8.8.8", "100.200.1.1", "localhost.evil.com", "127.0.0.1.evil.com"] { assert!(!local_host_ok(h), "{h}") }
+}
+#[test] fn claude_messages_are_read_correctly() {
+    use serde_json::json;
+    assert_eq!(claude_event(&json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"12"}}})), Some(Out::Delta("12".into())));
+    assert!(matches!(claude_event(&json!({"type":"result","subtype":"success","usage":{}})), Some(Out::End { normal: true, .. })));
+    assert!(matches!(claude_event(&json!({"type":"result","subtype":"error_during_execution"})), Some(Out::End { normal: false, .. })));
+    assert!(matches!(claude_event(&json!({"type":"system","subtype":"init","apiKeySource":"ANTHROPIC_API_KEY"})), Some(Out::Dead(_))));
+}
+/// Costs a few real turns on the Claude subscription: cargo test --release --test parts -- --ignored live_claude --nocapture
+#[test] #[ignore] fn live_claude() {
+    std::env::set_var("OPENAI_API_KEY", "planted"); std::env::set_var("ANTHROPIC_API_KEY", "planted-and-invalid");
+    let (tx, rx) = mpsc::channel();
+    let k = Kind::Claude { model: "claude-sonnet-5-5".into(), effort: "low".into() };
+    let mut s = open(&k, "Do exactly what the user says. No other words.", Box::new(move |o| { let _ = tx.send(o); })).unwrap();
+    let mut run = |s: &mut Box<dyn Session>, text: &str, cut: bool| {
+        let t = std::time::Instant::now(); s.send(None, text); let (mut txt, mut first, mut did) = (String::new(), None, false);
+        loop { match rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
+            Out::Delta(d) => { first.get_or_insert(t.elapsed()); txt += &d; if cut && !did { did = true; s.interrupt() } }
+            Out::End { normal, usage } => { println!("{text:.40} -> {txt:.60?} normal={normal} first={first:?} all={:?} {usage:?}", t.elapsed()); return (txt, normal) }
+            Out::Dead(e) => panic!("{e}"),
+        } }
+    };
+    assert_eq!(run(&mut s, "Write 123456 on one line and 654321 on the next", false), ("123456\n654321".into(), true));
+    let (t, normal) = run(&mut s, "Count from 1 to 600, one number per line", true);
+    assert!(!normal && t.lines().count() < 590);
+    assert_eq!(run(&mut s, "Write 777", false), ("777".into(), true));
+}

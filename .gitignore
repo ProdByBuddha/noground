@@ -1,0 +1,13 @@
+.omc/
+target/
+.build/
+runs/
+media/raw/
+*.log
+dist/
+media/final/*-v2.mp4
+media/final/*-silent.mp4*
+__pycache__/
+media/audio/
+docs/POSTS.md
+*.silent.mp4

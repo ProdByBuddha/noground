@@ -1,0 +1,76 @@
+//! macOS: a thin bridge to mac/host.swift, which owns capture, input, accessibility, the overlay and speech.
+
+use crate::{actuator::Raw, engine::{Hub, Platform}, safety::Target, sched::Event, vision::Pt};
+use serde_json::Value;
+use std::{ffi::{c_char, CStr, CString}, sync::{Arc, OnceLock}};
+
+extern "C" {
+    fn ng_start(record: *const c_char, steer: bool, frame: extern "C" fn(*const u8, i32, i32, i32), user: extern "C" fn(i32), text: extern "C" fn(*const c_char));
+    fn ng_loop();
+    fn ng_quit();
+    fn ng_scale() -> f64;
+    fn ng_mouse(kind: i32, x: f64, y: f64, button: i32, clicks: i32);
+    fn ng_scroll(x: f64, y: f64, dy: i32, dx: i32);
+    fn ng_key(name: *const c_char, down: bool, flags: i32);
+    fn ng_text(s: *const c_char);
+    fn ng_probe(x: f64, y: f64, focus: bool, out: *mut c_char, len: i32);
+    fn ng_pointer(x: *mut f64, y: *mut f64);
+    fn ng_show(json: *const c_char);
+    fn ng_fake_user(kind: i32);
+}
+static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
+fn c(s: &str) -> CString { CString::new(s.replace('\0', "")).unwrap() }
+
+extern "C" fn frame(p: *const u8, w: i32, h: i32, stride: i32) {
+    let (w, h, stride) = (w as usize, h as usize, stride as usize);
+    // SAFETY: the host keeps the buffer locked for the length of this call and it holds `h` rows of `stride` bytes.
+    let src = unsafe { std::slice::from_raw_parts(p, stride * h) };
+    let px = if stride == w * 4 { src.to_vec() } else { src.chunks_exact(stride).flat_map(|r| &r[..w * 4]).copied().collect() };
+    if let Some(hub) = HUB.get() { hub.on_frame(w, h, px) }
+}
+extern "C" fn user(kind: i32) { if let Some(h) = HUB.get() { if kind == 1 { h.stop() } else { h.user_input() } } }
+extern "C" fn text(s: *const c_char) {
+    let (Some(h), s) = (HUB.get(), unsafe { CStr::from_ptr(s) }.to_string_lossy()) else { return };
+    let (kind, rest) = s.split_once(' ').unwrap_or((&s, ""));
+    match kind {
+        "yes" => h.send(Event::Yes(rest.parse().unwrap_or(0))),
+        "no" => h.send(Event::No(rest.parse().unwrap_or(0))),
+        "resume" => h.send(Event::Resume),
+        "steer" => h.send(Event::Steer(rest.into())),
+        "task" => h.send(Event::Task(rest.into())),
+        _ => {}
+    }
+}
+
+pub struct Mac;
+impl Mac {
+    pub fn start(hub: Arc<Hub>, record: Option<&str>) -> Arc<Mac> { let _ = HUB.set(hub); unsafe { ng_start(c(record.unwrap_or("")).as_ptr(), true, frame, user, text) }; Arc::new(Mac) }
+    /// For tests: "2500:0,4000:2" moves the mouse as the user after 2.5 s and presses Escape twice after 4 s.
+    pub fn pretend_user(plan: String) { std::thread::spawn(move || { let t = std::time::Instant::now(); for (at, k) in plan.split(',').filter_map(|s| s.split_once(':')) {
+        std::thread::sleep(std::time::Duration::from_millis(at.parse().unwrap_or(0)).saturating_sub(t.elapsed())); unsafe { ng_fake_user(k.parse().unwrap_or(0)) } } }); }
+    /// Runs the window system's loop. Must be called on the main thread; returns after `quit`.
+    pub fn main_loop() { unsafe { ng_loop() } }
+    pub fn quit() { unsafe { ng_quit() } }
+}
+impl Platform for Mac {
+    fn scale(&self) -> f64 { unsafe { ng_scale() } }
+    fn post(&self, e: &Raw) { unsafe { match e {
+        Raw::Move(p, drag) => ng_mouse(if *drag { 3 } else { 0 }, p.x, p.y, 0, 0),
+        Raw::Down(p, b, n) => ng_mouse(1, p.x, p.y, *b as i32, *n as i32),
+        Raw::Up(p, b, n) => ng_mouse(2, p.x, p.y, *b as i32, *n as i32),
+        Raw::Scroll(p, dy, dx) => ng_scroll(p.x, p.y, *dy, *dx),
+        Raw::Key { chord: k, down } => ng_key(c(&k.key).as_ptr(), *down, k.cmd as i32 | (k.ctrl as i32) << 1 | (k.alt as i32) << 2 | (k.shift as i32) << 3 | (k.fun as i32) << 4),
+        Raw::Text(t) => ng_text(c(t).as_ptr()),
+        Raw::Sleep(_) => {}
+    } } }
+    fn probe(&self, at: Option<Pt>) -> Target {
+        let mut b = vec![0u8; 8192];
+        let p = at.unwrap_or(Pt { x: 0.0, y: 0.0 });
+        unsafe { ng_probe(p.x, p.y, at.is_none(), b.as_mut_ptr() as *mut c_char, b.len() as i32) };
+        let v: Value = CStr::from_bytes_until_nul(&b).ok().and_then(|s| serde_json::from_slice(s.to_bytes()).ok()).unwrap_or_default();
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        Target { app: s("app"), role: s("role"), secure_field: v["secure"] == true, default_button: s("default"), labels: v["labels"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(Into::into)).collect()).unwrap_or_default() }
+    }
+    fn pointer(&self) -> Option<Pt> { let (mut x, mut y) = (0.0, 0.0); unsafe { ng_pointer(&mut x, &mut y) }; Some(Pt { x, y }) }
+    fn show(&self, v: Value) { unsafe { ng_show(c(&v.to_string()).as_ptr()) } }
+}

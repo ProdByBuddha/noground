@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>Draft</title><style>
+body{margin:0;background:#F4F1EA;color:#0B0B0E;font:500 16px -apple-system,"DejaVu Sans",sans-serif;padding:26px}h1{font-size:24px;margin:0 0 14px}input,textarea{display:block;width:100%;box-sizing:border-box;font:16px inherit;font-family:inherit;padding:11px;margin-bottom:11px;border:1.5px solid #bbb3a4;border-radius:8px;background:#fff}textarea{height:260px;resize:none}
+button{font:700 16px inherit;font-family:inherit;padding:13px 34px;border:0;border-radius:9px;background:#FF4D00;color:#fff;margin-right:10px}button+button{background:#26262c}#o{font-weight:700}</style>
+<h1>New message</h1><input id=to placeholder="To"><input id=su placeholder="Subject"><textarea id=bo placeholder="Message"></textarea><button id=send>Send</button><button id=later>Save draft</button><span id=o></span><script>
+const log=(k)=>fetch('/log?'+k+'&t='+Date.now(),{method:'POST'});send.onclick=()=>{o.textContent='Sent';log('SENT')};later.onclick=()=>{o.textContent='Draft saved';log('SAVED')};addEventListener('keydown',e=>log('key-'+e.key))</script>

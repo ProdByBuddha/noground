@@ -1,0 +1,139 @@
+//! Explores every order of events, up to a depth, against the real scheduler, and checks the safety rules after each step.
+use noground::{grammar::{Action, P}, sched::{*, Event as E, Effect as F}};
+use std::collections::{HashSet, VecDeque};
+
+/// What the outside world knows. It only produces events that could really happen, plus late ones for dead actions.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, warm: [bool; 2], last: u32 }
+
+const REPLIES: &[&[u8]] = &[b"100100\n200200\n", b"r300300\n100100", b"free\n100100\n", b"hit 100100200200 2 5\n", b"w\n100100\n", b"nope\n100100\n", b"ask ok\n", b"done\n", b"I will click it.\n100100\n"];
+const GATED: P = P { x: 300, y: 300 };
+
+fn events(w: &World) -> Vec<(String, E, World)> {
+    let mut v = vec![];
+    let mut add = |n: String, e: E, f: &dyn Fn(&mut World)| { let mut w = w.clone(); f(&mut w); v.push((n, e, w)) };
+    add("user".into(), E::UserInput, &|_| {});
+    add("stop".into(), E::Stop, &|_| {});
+    add("resume".into(), E::Resume, &|_| {});
+    add("steer".into(), E::Steer("x".into()), &|_| {});
+    add("task".into(), E::Task("t".into()), &|_| {});
+    add("changed".into(), E::Changed, &|_| {});
+    for dt in [300, 21000] { add(format!("tick{dt}"), E::Tick, &move |w| w.now += dt) }
+    for i in 0..2 {
+        if w.warm[i] { add(format!("warm{i}"), E::Warm(i), &move |w| w.warm[i] = false) }
+        add(format!("dead{i}"), E::Dead(i), &move |w| { w.sent[i] = None; w.warm[i] = false });
+        if let Some((r, at)) = w.sent[i] {
+            if r == u32::MAX { for k in 0..REPLIES.len() as u32 { for cut in [5u8, 100] { // pick a reply, deliver it whole or cut early
+                let t = REPLIES[k as usize]; let n = (cut as usize).min(t.len());
+                add(format!("reply{i}:{k}:{n}"), E::Delta(i, t[..n].to_vec()), &move |w| w.sent[i] = Some((k, n as u8)))
+            } } } else {
+                let t = REPLIES[r as usize];
+                if (at as usize) < t.len() { add(format!("more{i}"), E::Delta(i, t[at as usize..].to_vec()), &move |w| w.sent[i] = Some((r, t.len() as u8))) }
+                for ok in [true, false] { add(format!("end{i}{ok}"), E::End(i, ok), &move |w| w.sent[i] = None) }
+            }
+        }
+    }
+    for &(id, gated, _) in &w.checks { for fresh in [true, false] {
+        let vs = if gated { vec![Verdict::Confirm("Send".into()), Verdict::Refuse("password".into())] } else { vec![Verdict::Allow] };
+        for verdict in vs { add(format!("checked{id}{fresh}{verdict:?}"), E::Checked { act: id, fresh, verdict }, &move |w| { w.checks.retain(|c| c.0 != id); if fresh { w.fresh.push(id) } }) }
+    } }
+    for &id in &w.inject { add(format!("done{id}"), E::Done(id), &move |w| w.inject.retain(|x| *x != id)) }
+    for &id in &w.asked { add(format!("yes{id}"), E::Yes(id), &move |w| w.yes.push(id)); add(format!("no{id}"), E::No(id), &|_| {}) }
+    if let Mode::Confirm(id) = w.s.mode { add("wrong yes".into(), E::Yes(id + 1000), &|_| {}) }
+    if let Some(e) = w.s.armed { add("reflex".into(), E::Reflex { epoch: e, at: P { x: 1, y: 1 } }, &|_| {}); add("over".into(), E::ReflexOver { epoch: e, fired: 1 }, &|_| {}) }
+    if w.s.epoch > 1 { add("late reflex".into(), E::Reflex { epoch: w.s.epoch - 1, at: P { x: 1, y: 1 } }, &|_| {}) }
+    v
+}
+
+fn apply(mut w: World, e: E) -> Result<World, String> {
+    match e { E::UserInput if w.s.mode != Mode::Idle && w.s.mode != Mode::Stop => w.held = true, E::Resume | E::Task(_) | E::Steer(_) => w.held = false, E::Stop => { w.halted = true; w.held = false } _ => {} }
+    if matches!(e, E::Task(_)) { w.halted = false }
+    let (before, armed) = (w.s.epoch, w.s.armed);
+    let ended = if let E::End(i, _) = &e { Some(*i) } else { None };
+    let out = w.s.step(e, w.now);
+    if ended.is_some_and(|i| w.s.slots[i].st == St::Drain) { return Err("a session that finished is still marked as busy".into()) }
+    if w.s.epoch < before { return Err("epoch went down".into()) }
+    for f in out {
+        if matches!(f, F::Inject(_) | F::Send { .. } | F::Arm { .. } | F::Check(_)) {
+            if w.halted { return Err(format!("I5 stop is final, yet {f:?}")) }
+            if w.held { return Err(format!("I4 the user has control, yet {f:?}")) }
+        }
+        match f {
+            F::Check(a) => { if a.reflex && armed != Some(w.s.epoch) { return Err("I10 a reflex fired while switched off".into()) } if a.epoch != w.s.epoch { return Err("checked a stale action".into()) } w.checks.push((a.id, a.action.point() == Some(GATED), a.free)) }
+            F::Inject(a) => {
+                if a.epoch != w.s.epoch { return Err("I1 injected a stale action".into()) }
+                if !w.inject.is_empty() { return Err("I8 two actions at once".into()) }
+                if w.done.contains(&a.id) || a.id <= w.last { return Err("I7 out of order or repeated".into()) }
+                if !a.free && !w.fresh.contains(&a.id) { return Err("I3 injected without a fresh screen check".into()) }
+                if a.action.point() == Some(GATED) && !w.yes.contains(&a.id) { return Err("I6 gated action ran without a yes".into()) }
+                w.last = a.id; w.inject.push(a.id); w.done.push(a.id);
+            }
+            F::AskConfirm(id, _) => w.asked.push(id),
+            F::Send { slot, epoch, .. } => {
+                if epoch != w.s.epoch || w.sent[slot].is_some() { return Err("sent a turn to a session that is still answering".into()) }
+                if !w.inject.is_empty() { return Err("looked at the screen in the middle of an action".into()) }
+                w.sent[slot] = Some((u32::MAX, 0));
+            }
+            F::Spawn(i, _) => w.warm[i] = true,
+            F::Kill(i) => { w.sent[i] = None; w.warm[i] = false }
+            _ => {}
+        }
+    }
+    if w.s.armed.is_some_and(|e| e != w.s.epoch) { return Err("I10 a reflex outlived its epoch".into()) }
+    if w.halted && (w.s.armed.is_some() || !w.s.queue.is_empty()) { return Err("I5 something is still armed after stop".into()) }
+    if w.s.queue.iter().any(|a| a.epoch != w.s.epoch) { return Err("I1 stale action left in the queue".into()) }
+    if w.s.can_send(w.now) { return Err("I13 a turn is due and nobody sent it".into()) }
+    // Forget what no longer matters so equal situations are recognised as equal.
+    let live: Vec<u32> = w.s.exec.iter().map(|(a, _)| a.id).collect();
+    let keep = |v: &mut Vec<u32>| v.retain(|i| live.contains(i));
+    keep(&mut w.yes); keep(&mut w.fresh); keep(&mut w.asked); w.done.clear();
+    if w.checks.len() > 1 { w.checks.remove(0); }
+    Ok(w)
+}
+
+fn start() -> World {
+    let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, stateless: false };
+    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, warm: [false; 2], last: 0 }
+}
+
+#[test] fn every_order_of_events_is_safe() {
+    let depth = std::env::var("NG_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 6 } else { 8 });
+    // Start from a running task with a warm session, so the depth is spent on the interesting part.
+    let mut w = start();
+    for e in [E::Task("t".into()), E::Warm(0)] { w = apply(w, e).unwrap(); w.warm = [false; 2]; }
+    let mut seen = HashSet::new();
+    let mut q = VecDeque::from([(w, Vec::<String>::new())]);
+    let (mut steps, mut injected) = (0u64, 0u64);
+    while let Some((w, trace)) = q.pop_front() {
+        for (name, e, nw) in events(&w) {
+            steps += 1;
+            let mut t = trace.clone(); t.push(name);
+            match apply(nw, e) {
+                Err(m) => panic!("{m}\nshortest trace: {}", t.join(" -> ")),
+                Ok(n) => { if !n.inject.is_empty() { injected += 1 } if t.len() < depth && seen.insert(std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(), &n)) { q.push_back((n, t)) } }
+            }
+        }
+    }
+    println!("checked {steps} steps, {} distinct situations, depth {depth}, {injected} with input in flight", seen.len());
+    assert!(injected > 100, "the search never reached real input");
+}
+
+/// From any reachable point, a quiet world gets back to sending turns: no deadlock.
+#[test] fn it_never_gets_stuck() {
+    let mut rng = 0x9E3779B97F4A7C15u64;
+    let mut r = move || { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; rng };
+    for _ in 0..20000 {
+        let mut w = start();
+        w = apply(w, E::Task("t".into())).unwrap();
+        for _ in 0..25 { let mut ev = events(&w); let (_, e, nw) = ev.swap_remove(r() as usize % ev.len()); w = apply(nw, e).unwrap() }
+        w = apply(w, E::Task("again".into())).unwrap();
+        let mut ok = false;
+        for _ in 0..40 {
+            for i in 0..2 { if w.warm[i] { w.warm[i] = false; w = apply(w, E::Warm(i)).unwrap() } }
+            if w.sent.iter().enumerate().any(|(i, s)| s.is_some() && w.s.slots[i].st == St::Busy) { ok = true; break }
+            for id in w.inject.clone() { w.inject.clear(); w = apply(w, E::Done(id)).unwrap() }
+            w.now += 300; w = apply(w, E::Tick).unwrap();
+        }
+        assert!(ok, "stuck: {:?}", w.s);
+    }
+}

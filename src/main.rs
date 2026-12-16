@@ -1,0 +1,81 @@
+use noground::{backend::Kind, engine::*, safety::Policy, sched::{Cfg, Event}};
+
+const HELP: &str = "noground: a frontier model using your computer in real time
+
+noground run [options] \"what to do\"
+  --backend claude | codex | local      which model service (default claude)
+  --model NAME      --effort low|medium|high
+  --ssh HOST        run Codex on another of your computers
+  --tier NAME       Codex service tier, for example priority
+  --url URL         address of a local model, for example http://127.0.0.1:8080/v1
+  --apps A,B        only these apps may be used without asking
+  --strict          ask before anything that cannot be identified
+  --max-turns N     stop after this many looks at the screen (default 200)
+  --hold MS         how long a click or key is held (default 6)
+  --record FILE     Mac: save a video with the overlay. Linux: save overlay events, for adding to a video
+  --log FILE        save every decision as JSON lines
+  --script FILE     replay canned replies instead of using a model (blank line between replies)
+
+While it runs: move the mouse to take over, say or type \"go on\" to hand back,
+Escape twice to stop, hold right Option to talk, Ctrl+Option+Space to type.";
+
+fn main() {
+    let mut a = std::env::args().skip(1).filter(|x| !x.starts_with("-psn"));
+    if a.next().as_deref() != Some("run") { println!("{HELP}"); return }
+    let (mut task, mut f) = (String::new(), std::collections::HashMap::new());
+    while let Some(x) = a.next() {
+        match x.strip_prefix("--") { Some("strict") => { f.insert("strict".to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
+    }
+    let g = |k: &str, d: &str| f.get(k).cloned().unwrap_or(d.into());
+    let kind = if let Some(p) = f.get("script") { Kind::Script(std::fs::read_to_string(p).expect("script file").split("\n\n").map(|s| format!("{}\n", s.trim_end())).collect()) } else { match g("backend", "claude").as_str() {
+        "claude" => Kind::Claude { model: g("model", "claude-sonnet-5-5"), effort: g("effort", "low") },
+        "codex" => Kind::Codex { model: g("model", "gpt-6.1-terra"), effort: g("effort", "low"), ssh: f.get("ssh").cloned(), tier: f.get("tier").cloned() },
+        "local" => Kind::Local { url: g("url", "http://127.0.0.1:8080/v1"), model: g("model", "qwen4-35b-a3b-vision") },
+        o => { eprintln!("unknown backend {o}"); std::process::exit(2) }
+    } };
+    let opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), stateless: matches!(kind, Kind::Local { .. }), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict") },
+        max_turns: g("max-turns", "200").parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: true };
+    let (hub, rx) = Hub::new();
+    let rec = f.get("record").cloned();
+    on_interrupt(hub.tx.clone());
+    run(hub, rx, opts, task, rec);
+}
+
+#[cfg(target_os = "macos")]
+fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, rec: Option<String>) {
+    use noground::mac::Mac;
+    let os = Mac::start(hub.clone(), rec.as_deref());
+    std::thread::spawn(move || {
+        let t = std::time::Instant::now();
+        while hub.latest().is_none() { if t.elapsed().as_secs() > 10 { eprintln!("no picture of the screen; check the Screen Recording permission"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(20)) }
+        hub.send(Event::Prepare);
+        hub.send(Event::Task(task));
+        if let Ok(p) = std::env::var("NOGROUND_PRETEND_USER") { Mac::pretend_user(p) }
+        let s = Engine::new(hub, rx, os, opts).run();
+        println!("{s:#?}");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        Mac::quit();
+    });
+    Mac::main_loop();
+}
+#[cfg(target_os = "linux")]
+fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, show: Option<String>) {
+    let os = noground::x11::X11::start(hub.clone(), show.as_deref()).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(3) });
+    let t = std::time::Instant::now();
+    while hub.latest().is_none() { if t.elapsed().as_secs() > 5 { eprintln!("no picture of the screen"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(10)) }
+    hub.send(Event::Prepare);
+    hub.send(Event::Task(task));
+    // Lines typed into the terminal steer the model while it works.
+    let h = hub.clone();
+    std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop(), "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });
+    println!("{:#?}", Engine::new(hub, rx, os, opts).run());
+}
+
+/// Ctrl-C ends the run in an orderly way, so the log and the video are complete.
+fn on_interrupt(tx: std::sync::mpsc::Sender<In>) {
+    static HIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    extern "C" fn hit(_: i32) { HIT.store(true, std::sync::atomic::Ordering::SeqCst) }
+    extern "C" { fn signal(n: i32, f: extern "C" fn(i32)) -> usize; }
+    unsafe { signal(2, hit); signal(15, hit); }
+    std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_millis(50)); if HIT.load(std::sync::atomic::Ordering::SeqCst) { let _ = tx.send(In::Quit); return } });
+}

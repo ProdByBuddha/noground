@@ -1,0 +1,49 @@
+packed nl              tok/action 3.02 exact=True first 2.41s stream 0.13s => 317/s chunks 15
+packed space-sep       tok/action 3.02 exact=True first 0.77s stream 0.46s => 86/s chunks 15
+packed no-sep          tok/action 2.05 exact=True first 7.80s stream 0.01s => 3797/s chunks 10
+prefix r123456         tok/action 4.03 exact=True first 1.34s stream 0.56s => 71/s chunks 20
+suffix 123456r         tok/action 4.03 exact=True first 1.07s stream 0.63s => 64/s chunks 20
+prefix-sp r 123456     tok/action 5.03 exact=True first 0.90s stream 0.84s => 48/s chunks 26
+drag g123456654321     tok/action 6.03 exact=True first 0.94s stream 0.96s => 42/s chunks 30
+drag 123456 654321     tok/action 6.03 exact=True first 0.84s stream 1.06s => 38/s chunks 30
+scroll s123456-3       tok/action 6.03 exact=True first 0.95s stream 0.97s => 41/s chunks 30
+keys k cmd+s           tok/action 6.33 exact=True first 0.98s stream 1.02s => 39/s chunks 32
+---B
+warm first 2.06
+interrupt: sent at line 21 final lines 21 time from interrupt to last text -0.000, to result 0.045 subtype error_during_execution ctrl success out_tokens 0
+after interrupt: first 1.12 out '654321' (from interrupt-sent 1.17)
+turn A ended lines 292 0.017 after interrupt
+queued msg: first token 1.12 s after interrupt+send, out '777888'
+no-interrupt: turn A lines 149 ended 1.64 after mid-send
+no-interrupt queued msg first token 2.54 after send, out '999000'
+---C
+overview 0 AC3 panel=top err=0.4pt hit16pt=True first 1.91s in=2 cr=0 cc=1104 out=64 raw='Checkbox AC3 is at about (549, 182) in a 768×480 image.\n\nx = 549/768 ≈ 0.715\ny = 182/480 ≈ 0.379\n\n715379'
+overview 1 CQ7 panel=top err=1.2pt hit16pt=True first 2.96s in=4 cr=785 cc=900 out=31 raw='164/768 ≈ 0.214; 71/480 ≈ 0.148\n\n214148'
+overview 2 LG4 panel=top err=0.7pt hit16pt=True first 1.56s in=4 cr=1685 cc=548 out=31 raw='249/768 ≈ 0.324; 332/480 ≈ 0.692\n\n324692'
+overview 3 PV2 panel=top err=0.3pt hit16pt=True first 1.09s in=4 cr=2233 cc=548 out=31 raw='135/768 ≈ 0.176; 132/480 ≈ 0.275\n\n176275'
+overview 4 QW3 panel=top err=1.0pt hit16pt=True first 1.52s in=4 cr=2781 cc=548 out=28 raw='126/768 ≈ 0.164; 360/480 = 0.750\n\n164750'
+composite 0 BW2 panel=crop err=0.2pt hit16pt=True first 2.12s in=2 cr=0 cc=1476 out=77 raw='773750'
+composite 1 FW8 panel=top err=186.7pt hit16pt=False first 8.46s in=4 cr=1476 cc=874 out=36 raw='479553 in the bottom panel → x=479/768=0.624, y=553/772=0.716.\n\n624716'
+composite 2 HY8 panel=top err=437.9pt hit16pt=False first 1.22s in=4 cr=2350 cc=835 out=36 raw='350619 in the bottom panel → x=350/768=0.456, y=619/772=0.802.\n\n456802'
+composite 3 LK3 panel=crop err=89.0pt hit16pt=False first 1.17s in=4 cr=3185 cc=835 out=36 raw='368685 in the bottom panel → x=368/768=0.479, y=685/772=0.887.\n\n479887'
+composite 4 VD9 panel=top err=240.9pt hit16pt=False first 1.06s in=4 cr=4020 cc=835 out=34 raw='437289 in the top panel → x=437/768=0.569, y=289/772=0.374.\n\n569374'
+overview median err pt 0.6994969621092592 all [0.4, 1.2, 0.7, 0.3, 1.0]
+composite median err pt 186.68235524548103 all [0.2, 186.7, 437.9, 89.0, 240.9]
+---D
+A warm first 1.69
+B warm first 2.04
+round 0 staggered 0.4s: A first 5.51 total 5.51 | B first 5.26 total 5.27
+round 1 staggered 0.4s: A first 1.05 total 1.06 | B first 0.90 total 0.90
+ALLDONE
+---C2 (rescore of C composite with the parser fix, then pixel-coordinate run)
+rescore 1 thousandths ('crop', 0.17) pixels ('crop', 0.0)
+rescore 2 thousandths ('crop', 0.13) pixels ('crop', 0.0)
+rescore 3 thousandths ('crop', 0.13) pixels ('crop', 0.0)
+rescore 4 thousandths ('top', 0.66) pixels ('top', 1.12)
+pixel-composite 0 AS8 incrop=True panel=crop err=0.0pt hit=True first 1.81s cc=1490 out=4 raw='355643'
+pixel-composite 1 KJ7 incrop=True panel=crop err=0.0pt hit=True first 0.85s cc=1120 out=4 raw='362552'
+pixel-composite 2 VN2 incrop=False panel=top err=0.0pt hit=True first 1.09s cc=801 out=4 raw='290034'
+pixel-composite 3 YJ6 incrop=True panel=crop err=0.0pt hit=True first 1.35s cc=801 out=4 raw='360667'
+pixel-composite 4 DB5 incrop=True panel=crop err=0.0pt hit=True first 1.16s cc=801 out=4 raw='364628'
+pixel-composite 5 LN8 incrop=False panel=top err=1.0pt hit=True first 0.95s cc=801 out=4 raw='080072'
+Note: the "composite ... err=186pt" lines in section C above are a scoring bug in c_acc.py (it read the first six-digit run, which was the model writing pixel coordinates before its thousandths answer). The rescore lines are the correct result: 5 of 5 hits.

@@ -1,0 +1,10 @@
+root ::= (act "\n"){0,90} (act | yield) "\n"
+act ::= p | "d" p | "g" p p p* | "s" p [+-] small | "k " chord (" " chord)* | "t " text | "hit " p p " " big " " small
+yield ::= "w" | "ask " text | "done " text
+p ::= d d d d d d
+d ::= [0-9]
+small ::= [1-9] [0-9]?
+big ::= [1-9] [0-9]{0,3}
+chord ::= (("cmd" | "ctrl" | "alt" | "shift") "+"){0,3} key
+key ::= [a-z0-9] | "enter" | "tab" | "esc" | "space" | "backspace" | "delete" | "up" | "down" | "left" | "right" | "home" | "end" | "pgup" | "pgdn"
+text ::= ([^\\\n] | "\\" [nt\\]){1,300}
