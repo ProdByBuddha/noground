@@ -95,3 +95,25 @@ Apple's two recordings ran at the same time, which may have cost it some accurac
 noground now learns what normally moves in each part of the screen and the camera picture, and ignores it. On made-up clips (42 for testing, tuned on 28 others) the old rule sent 12.6 needless looks per 10 s of ordinary movement and the new one 0.23. Both caught all 24 events, and the new one pointed at the right place in 24 of 24 against 12 of 24.
 
 Live, with the hand-sign camera feed: all four signs named in two runs out of two, with 14 and 16 looks. Before, it took 22. A first version used 8 looks but missed a sign; `tests/watch.rs` keeps that from coming back.
+
+## Rules (December 16, 2026)
+
+Claude can now write rules that local code runs between looks: `when BOX ACTION` each time something enters a box, and `once BOX ACTION` the first time a box changes. Sonnet 5.5, effort low, Linux virtual screen. Other work on the machine was paused for the dinosaur runs.
+
+**Chrome's dinosaur game** (`chrome://dino`, unmodified). Claude was told only that this is the game, that space jumps, and to try again after a crash.
+
+| run | length | best score |
+|---|---|---|
+| 1 | 150 s | over 1,035, still running when the timer ended |
+| 2 | 240 s | 876 |
+| 3 | 240 s | 923 |
+| 4 | 200 s | 655 |
+| version 0.2.0, without rules | 90 s | 47 |
+
+In run 1 Claude wrote a rule for jumping after its first crash, moved it as the game sped up, and added a second one for ducking after a bird ended its second game at 534. Earlier versions of this feature, tuned on the same game, scored 46 to 84. They showed that Claude needed to hold keys down, and that thin boxes are jumped over when the screen stutters.
+
+**Falling tiles** (`demos/tiles.html`, four keys, speeds up): 181 tiles without a mistake from one look, then three mistakes at 5.3 tiles a second when the screen stuttered. After the fixes above: 82 in the first game, then 6.0 tiles a second with no mistakes when the timer ended.
+
+**Waiting** (`demos/wait.html`): a button that works for one second, 20 to 28 s after the start. Clicked in 3 of 3 runs, 24, 95 and 272 ms after it came on, with no early clicks.
+
+**A safety bug found on the way.** On a busy Mac, Chrome sometimes took longer than 80 ms to say what a button is called, and noground treated silence as harmless. It pressed a Send button on our test page without asking. Now it asks again with more time, then reads the words off the screen, and if it still knows nothing it asks you. Tested live seven times in a row, and with buttons that are only drawings. Fast clicking was not slowed: 37 clicks in 0.89 s.

@@ -40,7 +40,7 @@ footer{border-top:1px solid var(--line);padding:36px 0 60px;color:var(--dim);fon
 <p>Tell it what you want, out loud or typed. It sees your screen, plans several steps ahead, and does them while you watch.</p>
 <div class="row"><a class="btn" id="dl" href="https://github.com/tcmartin/noground/releases/latest/download/noground-mac.dmg">Download for Mac</a><a class="btn alt" id="dl2" href="https://github.com/tcmartin/noground/releases/latest/download/noground-linux-x86_64.tar.gz">Linux</a></div>
 <p class="small">Free and open source. Needs <a href="https://claude.com/claude-code">Claude Code</a>, signed in. Mac with Apple silicon and macOS 15, or Linux with X11.</p></div>
-<figure><video src="media/chase.mp4" poster="media/chase.jpg" autoplay muted loop playsinline aria-label="An orange circle moves and jumps around a dark screen while noground clicks it many times a second"></video><figcaption>Real time. Claude looked once, then set up its own reflex.</figcaption></figure>
+<figure><video src="media/dino.mp4" poster="media/dino.jpg" autoplay muted loop playsinline controls aria-label="Claude plays the Chrome dinosaur game. It crashes at 47, writes a rule for jumping, adds one for ducking, and passes 1,000."></video><figcaption>Claude crashed at 47, wrote itself two rules, and passed 1,000. Best scores in four runs: 655 to over 1,035.</figcaption></figure>
 </div>
 <section><h2>All of this is real time.</h2><p class="lead">Recorded on test pages we made, with a real mouse and keyboard. Nothing is sped up.</p>
 <div class="shots">
@@ -48,7 +48,7 @@ footer{border-top:1px solid var(--line);padding:36px 0 60px;color:var(--dim);fon
 <figure><video src="media/paint.mp4" poster="media/paint.jpg" muted loop playsinline preload="none" aria-label="A beach sunset with a palm tree is drawn stroke by stroke in a paint app"></video><figcaption><b>A sunset, by mouse</b>Drawn stroke by stroke in a paint app.</figcaption></figure>
 <figure><video src="media/clock.mp4" poster="media/clock.jpg" muted loop playsinline preload="none" aria-label="A drawn clock whose second hand moves once a second"></video><figcaption><b>A clock that ticks</b>45 ticks planned from one look, each on the second.</figcaption></figure>
 </div></section>
-<section id="speed"><h2>Fewer looks, not a faster model.</h2><p class="lead">Claude needs about half a second to answer, and noground can’t change that. So it makes each look count: Claude can plan many steps at once, or describe something to click wherever it appears and let code on your computer do it.</p>
+<section id="speed"><h2>Fewer looks, not a faster model.</h2><p class="lead">Claude needs about half a second to answer, and noground can’t change that. So it makes each look count: Claude can plan many steps at once, or write a rule such as “when something enters this area, jump” and let code on your computer follow it. Claude keeps watching and changes its rules when they stop working.</p>
 <div class="bars" role="img" aria-label="Clicks per minute: noground with a reflex 1,156. Skydive Fastest, as claimed by OpenAI, over 300. noground with a fresh look for every click, 96.">
 <div class="bar"><span>noground, using a reflex Claude set up<span class="n">1,156</span></span><i style="width:100%"></i></div>
 <div class="bar o"><span>Skydive Fastest, as claimed by OpenAI<span class="n">over 300</span></span><i style="width:26%"></i></div>
@@ -58,7 +58,7 @@ footer{border-top:1px solid var(--line);padding:36px 0 60px;color:var(--dim);fon
 <div class="two">
 <div><h3>Grab the mouse</h3><p>It lets go at once. Say “go on” to hand it back.</p></div>
 <div><h3>Say “stop”, or press Escape twice</h3><p>Everything halts, even halfway through a plan.</p></div>
-<div><h3>It asks before the big ones</h3><p>On a Mac, it reads the button and checks with you before Send, Delete or Pay. It can’t do that for buttons without a readable label, or on Linux yet.</p></div>
+<div><h3>It asks before the big ones</h3><p>On a Mac, it reads the button and checks with you before Send, Delete or Pay. It can’t do that for buttons with only an icon, or on Linux yet.</p></div>
 <div><h3>It waits for the end of your sentence</h3><p>It starts thinking while you talk, but clicks nothing until you have finished.</p></div>
 <div><h3>Your screen goes to Claude</h3><p>While it works, pictures of your whole screen are sent through your Claude Code. Close anything private first. The camera stays off unless you turn it on.</p></div>
 <div><h3>Your voice stays on your computer</h3><p>Speech is turned into text on your own machine. Only the words are sent.</p></div>

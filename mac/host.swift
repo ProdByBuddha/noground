@@ -407,12 +407,24 @@ let codes: [String: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":
     let u = Array(String(cString: s).utf16)
     for d in [true, false] { let e = CGEvent(keyboardEventSource: Host.me.source, virtualKey: 0, keyDown: d); e?.flags = []; e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); post(e) }
 }
-func attr(_ e: AXUIElement, _ k: String) -> CFTypeRef? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil }
+var axSilent = false // the app did not answer in time, which is not the same as having nothing to say
+func attr(_ e: AXUIElement, _ k: String) -> CFTypeRef? { var v: CFTypeRef?; let r = AXUIElementCopyAttributeValue(e, k as CFString, &v); if r == .cannotComplete { axSilent = true }; return r == .success ? v : nil }
 func element(_ v: CFTypeRef?) -> AXUIElement? { guard let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }; return (v as! AXUIElement) }
 func labels(_ e: AXUIElement) -> [String] { [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].compactMap { attr(e, $0) as? String }.filter { !$0.isEmpty } }
 @_cdecl("ng_probe") public func ng_probe(_ x: Double, _ y: Double, _ focus: Bool, _ out: UnsafeMutablePointer<CChar>, _ len: Int32) {
+    axSilent = false
+    var d = probe(x, y, focus)
+    if axSilent { // a busy app: ask once more and give it time
+        let sys = AXUIElementCreateSystemWide(); AXUIElementSetMessagingTimeout(sys, 0.5); axSilent = false
+        d = probe(x, y, focus); AXUIElementSetMessagingTimeout(sys, 0.08)
+    }
+    d["silent"] = axSilent
+    let s = (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    _ = s.withCString { strlcpy(out, $0, Int(len)) }
+}
+func probe(_ x: Double, _ y: Double, _ focus: Bool) -> [String: Any] {
     var d: [String: Any] = [:]; let sys = AXUIElementCreateSystemWide(); var el: AXUIElement?
-    if focus { el = element(attr(sys, kAXFocusedUIElementAttribute)) } else { AXUIElementCopyElementAtPosition(sys, Float(x), Float(y), &el) }
+    if focus { el = element(attr(sys, kAXFocusedUIElementAttribute)) } else if AXUIElementCopyElementAtPosition(sys, Float(x), Float(y), &el) == .cannotComplete { axSilent = true }
     var pid: pid_t = 0
     if let e = el {
         AXUIElementGetPid(e, &pid)
@@ -427,8 +439,7 @@ func labels(_ e: AXUIElement) -> [String] { [kAXTitleAttribute, kAXDescriptionAt
         if focus, let w = element(attr(e, kAXWindowAttribute)), let b = element(attr(w, kAXDefaultButtonAttribute)) { d["default"] = labels(b).first ?? "" }
     } else if focus { pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0 }
     d["app"] = NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""
-    let s = (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-    _ = s.withCString { strlcpy(out, $0, Int(len)) }
+    return d
 }
 @_cdecl("ng_show") public func ng_show(_ j: UnsafePointer<CChar>) {
     guard let d = (try? JSONSerialization.jsonObject(with: Data(bytes: j, count: strlen(j)))) as? [String: Any] else { return }

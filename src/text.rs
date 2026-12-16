@@ -32,3 +32,17 @@ pub fn locate(words: &[Word], label: &str) -> Found {
     let v = if exact.is_empty() { part } else { exact };
     match v[..] { [] => Found::None, [(x, y)] => Found::One(x, y), _ => Found::Many(v.len()) }
 }
+
+/// The words on the thing at a point: the line of text there, as far as its words belong together. For buttons whose app does not name them.
+/// `scale` is pixels per screen point.
+pub fn words_at(words: &[Word], x: f64, y: f64, scale: f64) -> Option<String> {
+    let (up, side) = (16.0 * scale, 60.0 * scale);
+    let gap = |w: &Word| ((w.x - x).max(x - w.x - w.w).max(0.0), (w.y - y).max(y - w.y - w.h).max(0.0));
+    let near = words.iter().filter(|w| { let (dx, dy) = gap(w); dx <= side && dy <= up }).min_by(|a, b| { let d = |w: &Word| { let (dx, dy) = gap(w); dx + dy * 2.0 }; d(a).total_cmp(&d(b)) })?;
+    let mut l: Vec<&Word> = words.iter().filter(|w| w.line == near.line).collect(); l.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let i = l.iter().position(|w| std::ptr::eq(*w, near))?;
+    let joined = |a: &Word, b: &Word| b.x - (a.x + a.w) < near.h * 1.2; // a wider gap is another button
+    let (mut a, mut b) = (i, i);
+    while a > 0 && joined(l[a - 1], l[a]) { a -= 1 } while b + 1 < l.len() && joined(l[b], l[b + 1]) { b += 1 }
+    Some(l[a..=b].iter().map(|w| w.s.as_str()).collect::<Vec<_>>().join(" "))
+}

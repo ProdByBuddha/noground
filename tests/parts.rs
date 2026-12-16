@@ -142,6 +142,11 @@ fn act(s: &str) -> Action { match Parser::default().feed(format!("{s}\n").as_byt
     assert!(!ask("100100", &t("X", &"please send the report to Dana before you delete anything from the shared folder".repeat(2))), "long text is content");
     for (a, app) in [(r"t hello\n", "Messages"), ("k enter", "Slack"), ("k cmd+enter", "Safari"), ("k cmd+delete", "Finder")] { assert!(ask(a, &Target { app: app.into(), ..Default::default() }), "{a} in {app}") }
     for (a, app) in [("k enter", "Safari"), ("t hello", "Messages"), ("k tab", "Mail")] { assert!(!ask(a, &Target { app: app.into(), ..Default::default() }), "{a} in {app}") }
+    // Seen live: a busy browser did not name its Send button in time, and the click went through.
+    let quiet = Target { app: "Google Chrome".into(), silent: true, ..Default::default() };
+    for a in ["300300", "d300300", "r300300", "g300300400400", "t hello"] { assert!(ask(a, &quiet), "{a} on something unknown") }
+    for a in ["m300300", "s300300+3", "k tab"] { assert!(!ask(a, &quiet), "{a}") }
+    assert!(ask("300300", &Target { labels: vec!["Send".into()], ..quiet.clone() })); assert!(!ask("300300", &Target { labels: vec!["Save draft".into()], ..quiet.clone() }));
     let pw = Target { secure_field: true, ..Default::default() };
     for a in ["t hunter2", "k h u n"] { assert!(matches!(classify(&act(a), &pw, &pol), Verdict::Refuse(_)), "{a}") }
     let only = Policy { apps: vec!["TextEdit".into()], strict: false };
@@ -241,4 +246,13 @@ proptest! {
     assert_eq!(s.len(), 2, "{s:?}"); assert!(share < 0.04);
     assert!(s.iter().any(|r| r.x <= 1200 && r.x + r.w >= 1200 && r.y <= 600 && r.y + r.h >= 600) && s.iter().any(|r| r.x <= 300 && r.x + r.w >= 300));
     assert_eq!(changed_spots(&a.frame(0), &a.frame(1), 32).0, []);
+}
+#[test] fn a_button_is_read_off_the_screen_when_its_app_is_silent() {
+    use noground::text::{words_at, Word};
+    let w = |s: &str, x: f64, y: f64, w: f64, line: u32| Word { s: s.into(), x, y, w, h: 20.0, line };
+    // One recognised line, two buttons side by side, and text above them.
+    let page = [w("Please", 0.0, 0.0, 60.0, 0), w("read", 66.0, 0.0, 40.0, 0), w("Send", 20.0, 100.0, 50.0, 1), w("now", 76.0, 100.0, 40.0, 1), w("Save", 180.0, 100.0, 48.0, 1), w("draft", 234.0, 100.0, 50.0, 1)];
+    let at = |x, y| words_at(&page, x, y, 1.0);
+    assert_eq!(at(45.0, 110.0).as_deref(), Some("Send now")); assert_eq!(at(5.0, 118.0).as_deref(), Some("Send now"));
+    assert_eq!(at(230.0, 92.0).as_deref(), Some("Save draft")); assert_eq!(at(600.0, 110.0), None); assert_eq!(at(45.0, 60.0), None);
 }

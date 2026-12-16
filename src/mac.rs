@@ -94,7 +94,7 @@ impl Platform for Mac {
         unsafe { ng_probe(p.x, p.y, at.is_none(), b.as_mut_ptr() as *mut c_char, b.len() as i32) };
         let v: Value = CStr::from_bytes_until_nul(&b).ok().and_then(|s| serde_json::from_slice(s.to_bytes()).ok()).unwrap_or_default();
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        Target { app: s("app"), role: s("role"), secure_field: v["secure"] == true, default_button: s("default"), labels: v["labels"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(Into::into)).collect()).unwrap_or_default() }
+        Target { app: s("app"), role: s("role"), secure_field: v["secure"] == true, silent: v["silent"] != false, default_button: s("default"), labels: v["labels"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(Into::into)).collect()).unwrap_or_default() }
     }
     fn pointer(&self) -> Option<Pt> { let (mut x, mut y) = (0.0, 0.0); unsafe { ng_pointer(&mut x, &mut y) }; Some(Pt { x, y }) }
     fn can_read(&self) -> bool { true }

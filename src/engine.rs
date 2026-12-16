@@ -64,7 +64,7 @@ struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Watch, watched: u64, news_at: Option<Pt>,
+    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Watch, watched: u64, news_at: Option<Pt>, page: Option<Vec<crate::text::Word>>, pattern_says: Vec<String>,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -85,7 +85,7 @@ impl Engine {
         if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: Default::default(), eye: Default::default(), watched: 0, news_at: None }
+            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: Default::default(), eye: Default::default(), watched: 0, news_at: None, page: None, pattern_says: vec![] }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
@@ -187,7 +187,7 @@ impl Engine {
         let j = jpeg(&rgb, m.w, m.h);
         if let Ok(d) = std::env::var("NOGROUND_DEBUG") { let _ = std::fs::write(format!("{d}/look-{}.jpg", self.stats.turns), &j); }
         self.os.show(json!({"eye": [m.src.x as f64 / s, m.src.y as f64 / s, m.src.w as f64 / s, m.src.h as f64 / s]}));
-        self.guard = Some(Guard::new(f.clone(), s));
+        self.guard = Some(Guard::new(f.clone(), s)); self.page = None;
         (self.map, self.signalled) = (m, Some(f));
         Some(j)
     }
@@ -288,10 +288,30 @@ impl Engine {
                     self.moved.insert(a.id, q); at = Some(q); fresh = Fresh::Yes;
                 } }
             }
-            let t = self.os.probe(at.map(|p| Pt { x: p.x / s, y: p.y / s }));
+            let mut t = self.os.probe(at.map(|p| Pt { x: p.x / s, y: p.y / s }));
+            if let Some(p) = at { if t.labels.iter().all(|l| l.trim().is_empty()) && matches!(a.action, Action::Click(..) | Action::Double(_) | Action::Right(_) | Action::Drag(_)) { let l = self.read_at(&a, p, &f); self.log(json!({"unnamed": [p.x as i32, p.y as i32], "silent": t.silent, "reads": l})); t.labels.extend(l) } }
             let verdict = safety::classify(&a.action, &t, &self.o.policy);
             self.feed(Event::Checked { act: a.id, fresh: fresh == Fresh::Yes, verdict });
         }
+    }
+
+    /// The app has no name for what is under this point, so read the words there off the screen.
+    fn read_at(&mut self, a: &Act, p: Pt, f: &Frame) -> Vec<String> {
+        if !self.os.can_read() { return vec![] }
+        if a.reflex && a.rule == 0 { return self.pattern_says.clone() } // a reflex always clicks the same picture, which was read when it was set up
+        let s = self.os.scale();
+        // One reading of the whole picture serves every click in the reply. Where the screen has changed since, only that spot is read again.
+        if a.rule == 0 && self.guard.as_ref().is_some_and(|g| patch_same(g.basis(), f, p, (24.0 * s) as usize)) {
+            if self.page.is_none() { self.page = self.guard.as_ref().and_then(|g| self.os.read(g.basis())) }
+            return self.page.as_ref().and_then(|w| crate::text::words_at(w, p.x, p.y, s)).into_iter().collect();
+        }
+        self.read_spot(f, p)
+    }
+    fn read_spot(&self, f: &Frame, p: Pt) -> Vec<String> {
+        let s = self.os.scale(); let (hw, hh) = (170.0 * s, 45.0 * s);
+        let (x, y) = ((p.x - hw).max(0.0) as usize, (p.y - hh).max(0.0) as usize);
+        let r = Rect { x, y, w: ((p.x + hw) as usize).min(f.w) - x, h: ((p.y + hh) as usize).min(f.h) - y };
+        self.os.read(&cut(f, r)).and_then(|w| crate::text::words_at(&w, p.x - x as f64, p.y - y as f64, s)).into_iter().collect()
     }
 
     /// Ten times a second: has anything new happened on the screen or in front of the camera?
@@ -396,6 +416,7 @@ impl Engine {
         let Some(pat) = Pattern::new(&basis, r) else {
             self.log(json!({"reflex_refused": format!("{r:?}")}));
             return self.feed(Event::ReflexOver { epoch, fired: 0 }) };
+        self.pattern_says = if self.os.can_read() { self.read_spot(&basis, Pt { x: r.x as f64 + r.w as f64 / 2.0, y: r.y as f64 + r.h as f64 / 2.0 }) } else { vec![] };
         self.log(json!({"pattern": [r.x, r.y, r.w, r.h]}));
         if let Ok(dir) = std::env::var("NOGROUND_DEBUG") { let m = Map::layout(basis.w, basis.h, p); let _ = std::fs::write(format!("{dir}/pattern.jpg"), jpeg(&compose(&basis, &m, None), m.w, m.h)); }
         self.os.show(json!({"reflex": true}));

@@ -4,7 +4,9 @@ use crate::{grammar::Action, sched::Verdict};
 
 /// What the operating system says about the thing an action would touch. Empty when it says nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Target { pub app: String, pub role: String, pub labels: Vec<String>, pub secure_field: bool, pub default_button: String }
+pub struct Target { pub app: String, pub role: String, pub labels: Vec<String>, pub secure_field: bool, pub default_button: String,
+    /// The app did not answer, so nothing is known about this place. Unknown is not the same as harmless.
+    pub silent: bool }
 
 #[derive(Clone, Debug, Default)]
 pub struct Policy { pub apps: Vec<String>, pub strict: bool }
@@ -28,6 +30,9 @@ pub fn classify(a: &Action, t: &Target, p: &Policy) -> Verdict {
         return Verdict::Refuse("this is a password field; the user must type it".into());
     }
     if !p.apps.is_empty() && !t.app.is_empty() && !p.apps.iter().any(|x| x.eq_ignore_ascii_case(&t.app)) && !matches!(a, Move(_)) { return Verdict::Confirm(format!("use {}", t.app)) }
+    let unnamed = t.labels.iter().all(|l| l.trim().is_empty());
+    if t.silent && unnamed && matches!(a, Click(..) | Double(_) | Right(_) | Drag(_)) { return Verdict::Confirm("click here? The app did not say what this is".into()) }
+    if t.silent && matches!(a, Type(_)) { return Verdict::Confirm("type here? The app did not say what this field is".into()) }
     match a {
         Click(..) | Double(_) | Right(_) | Drag(_) => {
             if let Some(l) = t.labels.iter().find(|l| risky(l).is_some()) { return Verdict::Confirm(format!("click \"{l}\"")) }

@@ -772,6 +772,9 @@ Java is not installed, so no TLA+. The plan uses tools that check the real Rust 
 | I8 | **One at a time.** At most one action is in `exec`. At most one reply's actions are live. | checker |
 | I9 | **Nothing left held.** `held` is empty whenever mode is not `Run`, and whenever `exec` is `Free`. | checker |
 | I10 | **Reflexes are bounded.** A reflex fires only while armed, in its own epoch, before its deadline, with fires left, in mode `Run`. Total fires never exceed its limit. | checker |
+| I20 | **Rules stop with everything else.** A rule acts only while it is on, in its own epoch, in mode `Run`. None is on after a takeover, a stop, or the end of the task. A `once` rule acts at most once. | checker |
+| I21 | **Rules do only what was written.** The action a rule performs is exactly the one in the model's line. | checker |
+| I22 | **Rules are supervised.** No rule runs for more than a minute without the model being sent a new look. | checker |
 | I11 | **No typing into a secure field.** | unit tests on `safety::classify` |
 | I12 | **No keys to hosted providers.** For every environment, the child environment contains only allowlisted names. | proptest |
 | I13 | **No dead end.** In mode `Run` with a `Ready` active slot, nothing queued and `dirty` set, a `SendTurn` is enabled. Every `Drain` ends in `Ready` or `Cold`. | checker (deadlock search) |

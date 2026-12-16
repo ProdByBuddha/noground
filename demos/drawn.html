@@ -1,0 +1,4 @@
+<!doctype html><meta charset="utf-8"><title>Drawn buttons</title><style>body{margin:0;background:#F4F1EA}</style><canvas id="c" width="590" height="600"></canvas>
+<script>// Buttons that are only a picture, so the browser cannot say what they are called.
+const x=c.getContext('2d');x.font='600 18px system-ui';[['Send',30,'#FF4D00'],['Save draft',180,'#23232a']].forEach(([t,l,k])=>{x.fillStyle=k;x.beginPath();x.roundRect(l,400,130,50,8);x.fill();x.fillStyle='#fff';x.textAlign='center';x.fillText(t,l+65,431)});
+c.onmousedown=e=>fetch('/d?'+(e.offsetX<170?'DRAWNSEND':'DRAWNSAVE')+'&',{method:'POST'})</script>
