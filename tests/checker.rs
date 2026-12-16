@@ -97,7 +97,7 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
 }
 
 fn start() -> World {
-    let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, stateless: false };
+    let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, gap_max: GAP_MAX, stateless: false };
     World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0 }
 }
 

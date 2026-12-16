@@ -10,3 +10,4 @@ pub mod engine;
 #[cfg(target_os = "linux")] pub mod x11;
 pub mod text;
 pub mod ears;
+pub mod camera;

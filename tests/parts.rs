@@ -203,3 +203,43 @@ fn act(s: &str) -> Action { match Parser::default().feed(format!("{s}\n").as_byt
     assert!(r.x <= 300 && r.y <= 200 && r.x + r.w >= 400 && r.y + r.h >= 250 && r.w < 130 && r.h < 80, "{r:?}");
     assert_eq!(cut(&b, r).at(310 - r.x, 210 - r.y), ORANGE); assert_eq!(changed_area(&a, &a, 10), None);
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+    #[test] fn small_pictures_point_true(sw in 800usize..4000, sh in 600usize..2400, cx in 0.0..4000.0f64, cy in 0.0..2400.0f64, zoom in 1usize..3, x in 0u16..768, y in 0u16..288) {
+        let m = Map::compact(sw, sh, Pt { x: cx, y: cy }, zoom);
+        prop_assert!(m.src.x + m.src.w <= sw && m.src.y + m.src.h <= sh && m.crop.x + m.crop.w <= m.w && m.crop.h <= m.h);
+        if let Some(s) = m.to_screen(P { x, y }) {
+            prop_assert!(s.x >= 0.0 && s.y >= 0.0 && s.x < sw as f64 && s.y < sh as f64);
+            if x as usize >= m.crop.x { prop_assert!(s.x >= m.src.x as f64 && s.x <= (m.src.x + m.src.w) as f64 && s.y >= m.src.y as f64 && s.y <= (m.src.y + m.src.h) as f64) }
+        }
+    }
+}
+#[test] fn a_small_picture_shows_what_changed() {
+    let mut i = Img::new(3024, 1964, BG); i.rect(2000, 1500, 60, 40, ORANGE); let f = i.frame(0);
+    let m = Map::compact(f.w, f.h, Pt { x: 2030.0, y: 1520.0 }, 2); let out = compose(&f, &m, None);
+    assert_eq!((m.w, m.h, out.len()), (768, 288, 768 * 288 * 3));
+    let at = |x: usize, y: usize| { let k = (y * m.w + x) * 3; [out[k], out[k + 1], out[k + 2]] };
+    let (x, y) = (m.crop.x + (2030 - m.src.x) / 2, (1520 - m.src.y) / 2);
+    assert_eq!(at(x, y), [255, 77, 0], "sharp on the right");
+    let s = m.to_screen(P { x: x as u16, y: y as u16 }).unwrap(); assert!((s.x - 2030.0).abs() < 2.0 && (s.y - 1520.0).abs() < 2.0);
+    let o = m.to_overview(Pt { x: 2030.0, y: 1520.0 }); assert!(at(o.x as usize, o.y as usize)[0] > 150, "visible on the left");
+}
+#[test] fn the_camera_is_shown_but_never_clickable_and_noise_is_not_movement() {
+    let noise = |seed: u32, lift: u8| { let mut i = Img::new(640, 360, [80, 80, 80]); let mut r = seed; for p in i.px.iter_mut() { r = r.wrapping_mul(1664525).wrapping_add(1013904223); *p = p.saturating_add((r >> 28) as u8 + lift) } i };
+    let (a, b) = (noise(1, 0).frame(0), noise(2, 0).frame(1));
+    assert!(!camera_moved(&a, &b), "sensor noise"); assert!(!camera_moved(&a, &noise(3, 30).frame(1)), "the light came on");
+    let mut h = noise(4, 0); h.rect(200, 100, 120, 140, [200, 220, 250]); let h = h.frame(1); assert!(camera_moved(&a, &h), "a hand");
+    let f = Img::new(1600, 900, BG).frame(0); let mut m = Map::compact(1600, 900, Pt { x: 1.0, y: 1.0 }, 1); let mut rgb = compose(&f, &m, None);
+    assert!(add_camera(&mut rgb, &mut m, &h, &[a.clone(), b.clone()])); assert_eq!((rgb.len(), m.h), (768 * m.h * 3, 288 + 4 + 288));
+    for x in (0..768).step_by(40) { for y in 288..m.h { assert_eq!(m.to_screen(P { x, y: y as u16 }), None) } }
+    let k = ((292 + 136) * 768 + 208) * 3; assert_eq!(rgb[k..k + 3], [250, 220, 200], "the hand is where it should be");
+}
+
+#[test] fn separate_changes_are_told_apart() {
+    let mut a = Img::new(1600, 900, BG); a.disc(300, 300, 32, ORANGE); let mut b = Img::new(1600, 900, BG); b.disc(1200, 600, 32, ORANGE);
+    let (s, share) = changed_spots(&a.frame(0), &b.frame(1), 32);
+    assert_eq!(s.len(), 2, "{s:?}"); assert!(share < 0.04);
+    assert!(s.iter().any(|r| r.x <= 1200 && r.x + r.w >= 1200 && r.y <= 600 && r.y + r.h >= 600) && s.iter().any(|r| r.x <= 300 && r.x + r.w >= 300));
+    assert_eq!(changed_spots(&a.frame(0), &a.frame(1), 32).0, []);
+}

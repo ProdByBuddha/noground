@@ -38,6 +38,17 @@ impl Map {
         let src = Rect { x: fit(centre.x, cw, sw), y: fit(centre.y, ch, sh), w: cw, h: ch };
         Map { w: ow.max(cw), h: oh + GUTTER + ch, over: Rect { x: 0, y: 0, w: ow, h: oh }, crop: Rect { x: 0, y: oh + GUTTER, w: cw, h: ch }, src, screen: (sw, sh), thousandths: false }
     }
+    /// A picture a third of the size, for when little has changed: the whole screen small on the left, the part that changed on the right.
+    /// `zoom` is how many screen pixels go into one picture pixel on the right: 2 on a Retina screen, 1 otherwise.
+    pub fn compact(sw: usize, sh: usize, centre: Pt, zoom: usize) -> Map {
+        let (hw, h) = ((GRID_W - GUTTER) / 2, CROP_H);
+        let s = (hw as f64 / sw as f64).min(h as f64 / sh as f64);
+        let (ow, oh) = (((sw as f64 * s) as usize).max(1), ((sh as f64 * s) as usize).max(1));
+        let (cw, ch) = ((hw * zoom).min(sw), (h * zoom).min(sh));
+        let fit = |c: f64, len: usize, max: usize| ((c - len as f64 / 2.0).max(0.0) as usize).min(max - len);
+        let src = Rect { x: fit(centre.x, cw, sw), y: fit(centre.y, ch, sh), w: cw, h: ch };
+        Map { w: GRID_W, h, over: Rect { x: 0, y: 0, w: ow, h: oh }, crop: Rect { x: hw + GUTTER, y: 0, w: cw / zoom, h: ch / zoom }, src, screen: (sw, sh), thousandths: false }
+    }
     /// Where a point in the image is on the screen. None for the gutter and beyond the edges.
     pub fn to_screen(&self, p: P) -> Option<Pt> {
         let (x, y) = if self.thousandths { ((p.x as usize * self.w + 500) / 1000, (p.y as usize * self.h + 500) / 1000) } else { (p.x as usize, p.y as usize) };
@@ -45,7 +56,8 @@ impl Map {
         if inside(&self.over) {
             Some(Pt { x: (x as f64 + 0.5) * self.screen.0 as f64 / self.over.w as f64, y: (y as f64 + 0.5) * self.screen.1 as f64 / self.over.h as f64 })
         } else if inside(&self.crop) {
-            Some(Pt { x: (x - self.crop.x + self.src.x) as f64 + 0.5, y: (y - self.crop.y + self.src.y) as f64 + 0.5 })
+            Some(Pt { x: self.src.x as f64 + (x - self.crop.x) as f64 * self.src.w as f64 / self.crop.w as f64 + 0.5 * self.src.w as f64 / self.crop.w as f64,
+                y: self.src.y as f64 + (y - self.crop.y) as f64 * self.src.h as f64 / self.crop.h as f64 + 0.5 * self.src.h as f64 / self.crop.h as f64 })
         } else { None }
     }
     /// The overview position of a screen point, for drawing and for tests.
@@ -72,10 +84,13 @@ pub fn compose(f: &Frame, m: &Map, pointer: Option<Pt>) -> Vec<u8> {
             out[i] = (s[2] / n) as u8; out[i + 1] = (s[1] / n) as u8; out[i + 2] = (s[0] / n) as u8;
         }
     }
-    for y in 0..GUTTER { for x in 0..m.w { let i = ((oh + y) * m.w + x) * 3; out[i..i + 3].copy_from_slice(&[255, 0, 0]) } }
+    let side = m.crop.x > 0; // compact pictures are split left and right
+    for y in 0..if side { m.h } else { GUTTER } { for x in 0..if side { GUTTER } else { m.w } { let i = if side { y * m.w + m.crop.x - GUTTER + x } else { (oh + y) * m.w + x } * 3; out[i..i + 3].copy_from_slice(&[255, 0, 0]) } }
+    let zoom = (m.src.w / m.crop.w.max(1)).max(1);
     for y in 0..m.crop.h { for x in 0..m.crop.w {
-        let c = f.at(m.src.x + x, m.src.y + y);
-        let i = ((m.crop.y + y) * m.w + x) * 3;
+        let mut c = f.at(m.src.x + x * zoom, m.src.y + y * zoom);
+        if zoom > 1 { let d = [f.at(m.src.x + x * zoom + 1, m.src.y + y * zoom), f.at(m.src.x + x * zoom, m.src.y + y * zoom + 1), f.at(m.src.x + x * zoom + 1, m.src.y + y * zoom + 1)]; for k in 0..3 { c[k] = ((c[k] as u32 + d.iter().map(|p| p[k] as u32).sum::<u32>()) / 4) as u8 } }
+        let i = ((m.crop.y + y) * m.w + m.crop.x + x) * 3;
         out[i..i + 3].copy_from_slice(&[c[2], c[1], c[0]]);
     } }
     let mut dot = |x: isize, y: isize, c: [u8; 3], r: &Rect| if x >= 0 && y >= 0 && (x as usize) < r.w && (y as usize) < r.h {
@@ -138,6 +153,32 @@ pub fn add_strip(rgb: &mut Vec<u8>, m: &mut Map, s: &[Thumb]) -> bool {
     true
 }
 
+/// The camera, under the picture: the newest view large on the left, two earlier ones small on the right.
+pub fn add_camera(rgb: &mut Vec<u8>, m: &mut Map, now: &Frame, before: &[Frame]) -> bool {
+    let (w, h) = (512, (512 * now.h / now.w.max(1)).min(288));
+    if m.w != GRID_W || m.h + GUTTER + h > 999 || now.w == 0 { return false }
+    let top = m.h + GUTTER;
+    rgb.extend([0, 160, 255].repeat(m.w * GUTTER)); // blue line: what follows is the room, not the screen
+    rgb.resize(rgb.len() + m.w * h * 3, 0);
+    let mut put = |f: &Frame, x0: usize, y0: usize, w: usize, h: usize| for y in 0..h { for x in 0..w {
+        let c = f.at(x * f.w / w, y * f.h / h); let o = ((top + y0 + y) * GRID_W + x0 + x) * 3; rgb[o..o + 3].copy_from_slice(&[c[2], c[1], c[0]])
+    } };
+    put(now, 0, 0, w, h);
+    for (i, f) in before.iter().take(2).enumerate() { put(f, 516, i * (h / 2 + 2), 252, h / 2 - 2) }
+    m.h += GUTTER + h;
+    true
+}
+
+/// Did something move in the room? Compares averages of blocks, so camera noise and slow light changes do not count.
+pub fn camera_moved(a: &Frame, b: &Frame) -> bool {
+    if (a.w, a.h) != (b.w, b.h) { return true }
+    let (nx, ny) = (32, 18); let (bw, bh) = (a.w / nx, a.h / ny);
+    let mean = |f: &Frame, i: usize, j: usize| { let (mut s, mut n) = (0i32, 0); for y in (j * bh..(j + 1) * bh).step_by(4) { for x in (i * bw..(i + 1) * bw).step_by(4) { let c = f.at(x, y); s += c[0] as i32 + c[1] as i32 + c[2] as i32; n += 3 } } s / n.max(1) };
+    let d: Vec<i32> = (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))).map(|(i, j)| mean(b, i, j) - mean(a, i, j)).collect();
+    let mut sorted = d.clone(); sorted.sort(); let light = sorted[sorted.len() / 2]; // the whole room getting brighter is not movement
+    d.iter().filter(|x| (*x - light).abs() > 14).count() * 50 > d.len()
+}
+
 pub fn jpeg(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut v = vec![];
     jpeg_encoder::Encoder::new(&mut v, 80).encode(rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).expect("encoding to memory");
@@ -163,6 +204,35 @@ pub fn changed_area(a: &Frame, b: &Frame, room: usize) -> Option<Rect> {
     if x0 == usize::MAX { return None }
     let (x0, y0) = (x0.saturating_sub(room), y0.saturating_sub(room));
     Some(Rect { x: x0, y: y0, w: (x1 + room).min(a.w) - x0, h: (y1 + room).min(a.h) - y0 })
+}
+/// The separate areas that changed, the most changed first, with the share of the screen they cover together.
+pub fn changed_spots(a: &Frame, b: &Frame, cell: usize) -> (Vec<Rect>, f64) {
+    if (a.w, a.h) != (b.w, b.h) || cell == 0 { return (vec![Rect { x: 0, y: 0, w: b.w, h: b.h }], 1.0) }
+    if Arc::ptr_eq(&a.px, &b.px) { return (vec![], 0.0) }
+    let (nx, ny) = (a.w.div_ceil(cell), a.h.div_ceil(cell));
+    let mut n = vec![0u32; nx * ny];
+    for y in (2..a.h).step_by(6) { for x in (2..a.w).step_by(6) { if differs(a.at(x, y), b.at(x, y), 24) { n[y / cell * nx + x / cell] += 1 } } }
+    let covered = n.iter().filter(|c| **c > 1).count() as f64 / n.len() as f64;
+    let mut spots = vec![];
+    for i in 0..n.len() {
+        if n[i] < 2 { continue }
+        let (mut todo, mut sum, mut r) = (vec![i], 0, (nx, ny, 0, 0));
+        sum += std::mem::take(&mut n[i]);
+        while let Some(k) = todo.pop() {
+            let (x, y) = (k % nx, k / nx);
+            r = (r.0.min(x), r.1.min(y), r.2.max(x), r.3.max(y));
+            for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                let (u, v) = (x as i32 + dx, y as i32 + dy);
+                if u < 0 || v < 0 || u >= nx as i32 || v >= ny as i32 { continue }
+                let j = v as usize * nx + u as usize;
+                if n[j] > 0 { sum += std::mem::take(&mut n[j]); todo.push(j) }
+            }
+        }
+        let (x, y) = (r.0 * cell, r.1 * cell);
+        spots.push((sum, Rect { x, y, w: ((r.2 + 1) * cell).min(a.w) - x, h: ((r.3 + 1) * cell).min(a.h) - y }));
+    }
+    spots.sort_by_key(|s| std::cmp::Reverse(s.0));
+    (spots.into_iter().map(|s| s.1).collect(), covered)
 }
 pub fn cut(f: &Frame, r: Rect) -> Frame {
     let mut px = Vec::with_capacity(r.w * r.h * 4);

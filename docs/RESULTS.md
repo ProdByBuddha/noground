@@ -69,3 +69,21 @@ Sonnet 5.5, effort low, Claude Code 2.1.346 (Linux) and 2.1.348 (Mac). Linux, 30
 | looking after every step | 5 of 5 | 9.9 s | 8 |
 
 **Talking, hands-free:** from the moment the sentence counts as finished (0.8 s without a new word) to the first click: median 357 ms, from 127 to 1,075 ms over nine spoken instructions. Thinking early costs extra looks: a long sentence can restart it several times. Tested with computer speech played into the real recognizer (`tests/voice_live.py`).
+
+## Speech, time, small pictures and camera (December 16, 2026)
+
+**Speech engines** on the same recording: 24 spoken instructions in three computer voices, with pauses, clean and with loud added noise.
+
+| engine | where | words wrong, clean | words wrong, noisy | sentences found of 24 | time per guess |
+|---|---|---|---|---|---|
+| Parakeet TDT 0.6b v3 | Mac | 0.9% | 0.9% | 24 / 24 | about 180 ms |
+| Whisper small.en | Linux, RTX 3090 | 2.8% | 4.2% | 24 / 24 | about 40 ms |
+| Apple's on-device recognizer | Mac | 7.0% | 9.9% | 25 / 29 | not measured |
+
+Apple's two recordings ran at the same time, which may have cost it some accuracy.
+
+**Small pictures**, jumping target, 25 s, Linux: 616 tokens per hit against 952 with the full picture every time, at the same speed (84 and 79 hits a minute, with other work running on the machine).
+
+**Time:** 45 second-hand ticks from one look, each released within about 1 ms of the second by noground's own log. Drawing the hand takes a little longer.
+
+**Camera:** a synthetic feed with sensor noise showed four hand signs. Claude named each one once, in order, in 22 looks over 25 s.

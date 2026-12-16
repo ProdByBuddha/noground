@@ -38,7 +38,11 @@ While it works:
 - **Say "stop"** to stop, and "yes" or "no" to answer a question.
 - **Enter or Escape** answers a yes/no box. It asks before buttons such as Send, Delete or Pay.
 
-To start by voice instead of a typed task, run it with `--listen` and just talk. Speech is recognized on your Mac.
+To start by voice instead of a typed task, run it with `--listen` and just talk. Run `ears/setup.sh` once to use a better speech model on your own computer: Parakeet on a Mac, Whisper on Linux. Any other engine works too, as long as it follows `ears/ears.py`.
+
+`--speak` reads replies out loud, and `--voice COMMAND` uses any speech program you like for that.
+
+`--camera default` also shows Claude your webcam. It is off unless you ask for it, and **those pictures go to the model like the screen does**. On Linux it needs ffmpeg.
 
 `noground --help` lists the options. Start with `--apps "Google Chrome"` so it has to ask before touching anything else.
 
@@ -52,7 +56,9 @@ To start by voice instead of a typed task, run it with `--listen` and just talk.
 | BATCH | many actions from one look | 60 clicks in 0.84 s |
 | REFLEX | the model boxes something and says "click this wherever it appears"; local code does it | 1,156 to 1,728 landed clicks a minute |
 
-Four more things help:
+More things that help:
+- **Only what changed.** If little changed, Claude gets a picture a third of the size, sharp where the change is. If nothing changed, it gets no picture at all. On a jumping target that cut the cost per click from 952 to 616 tokens.
+- **A sense of time.** Every look carries the clock, and Claude can write `at 35` or `p 1000` to act on an exact second. It drew a clock and ticked the second hand 45 times from one look.
 - **Planning ahead (Mac).** Claude can write `c Export` for a button that is not on the screen yet. noground reads the screen on your Mac, waits for it to appear, and clicks it. A ten-step export took 6.5 s and 3 looks, against 9.9 s and 8 looks going step by step. If two things have the same text, it asks Claude instead of guessing.
 - **Starting early (Mac, hands-free).** Claude starts working on your words at a short pause, but nothing is clicked until you have finished. The first action usually comes about a third of a second after that (median 357 ms, slowest 1.1 s over nine tries).
 - **Following.** If the thing Claude pointed at has moved but looks the same, the click goes to where it is now. If two things look alike, nothing is clicked and Claude looks again.
@@ -69,10 +75,11 @@ A checker runs the real scheduler through every order of events up to eight step
 That does not cover everything:
 - The pause before risky buttons depends on the button having a readable label. Icon-only buttons, games and canvases have none. Use `--strict` to be asked about those too.
 - The first run of a new build needs a minute or so before planning ahead works, while macOS prepares its text reader.
-- On Linux there are no labels, planning ahead or voice yet, so only the app list and the model's own judgement protect you.
+- On Linux there are no button labels or planning ahead yet, so only the app list and the model's own judgement protect you.
 - Linux means X11 for now. The Wayland desktop is not supported.
 - Codex support is written but has not completed a live run.
-- Voice works on the Mac and was tested with recorded computer speech, not yet with a person in a noisy room. Linux has no voice yet.
+- Voice was tested with recorded computer speech and added noise, not yet with a person in a real room. On Linux the speech engine was tested, but not yet a live microphone.
+- The camera was tested with a made-up video feed, not yet with a real webcam. Spoken replies were tested into a file, not through speakers.
 - Local Qwen 4 connects and aims well, but does not follow the instructions reliably.
 
 ## Build and test

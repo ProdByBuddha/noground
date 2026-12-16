@@ -63,9 +63,10 @@ pub struct Memory { pub task: String, pub standing: Vec<String>, pub notes: Vec<
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Cfg { pub warm_at: u32, pub retire_at: u32, pub rotate: bool,
+    pub gap_max: Ms,                           // longest wait between looks while only watching
     /// The model keeps no history, so every turn carries the task and recent actions.
     pub stateless: bool }
-impl Default for Cfg { fn default() -> Self { Cfg { warm_at: 30, retire_at: 40, rotate: true, stateless: false } } }
+impl Default for Cfg { fn default() -> Self { Cfg { warm_at: 30, retire_at: 40, rotate: true, gap_max: GAP_MAX, stateless: false } } }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct State {
@@ -248,7 +249,7 @@ impl State {
             self.ran += 1;
             match a.action.clone() {
                 Action::Look(p) => { out.push(Effect::Look(p)); self.next = Next::Now }
-                Action::Wait(None) => { self.next = Next::Change; if !self.acted { self.gap = (self.gap * 2).min(GAP_MAX) } }
+                Action::Wait(None) => { self.next = Next::Change; if !self.acted { self.gap = (self.gap * 2).min(self.cfg.gap_max) } }
                 Action::Wait(Some(n)) => self.next = Next::At(now + n as Ms),
                 Action::Until(p, n) => { out.push(Effect::WatchUntil(p, n)); self.next = Next::Until(now + n as Ms) }
                 Action::Ask(t) => { self.memory.recent.push_back(format!("ask {t}")); self.mode = Mode::Ask; out.push(Effect::Ask(t)) }

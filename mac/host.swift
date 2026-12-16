@@ -307,6 +307,27 @@ final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) { Host.me.say("spoke") }
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) { Host.me.say("spoke") }
 }
+/// The camera, small and about 12 times a second. The green light is on for as long as it runs.
+final class Eye: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    static let me = Eye(); let s = AVCaptureSession(); var out: FrameFn!, last = 0.0
+    func start(_ f: @escaping FrameFn) {
+        out = f
+        AVCaptureDevice.requestAccess(for: .video) { ok in
+            guard ok, let d = AVCaptureDevice.default(for: .video), let i = try? AVCaptureDeviceInput(device: d) else { fputs("camera is off: allow the camera for noground in System Settings\n", stderr); DispatchQueue.main.async { Overlay.me.show(["caption": "Camera is off. Allow the camera for noground."]) }; return }
+            self.s.beginConfiguration(); self.s.sessionPreset = .vga640x480; if self.s.canAddInput(i) { self.s.addInput(i) }
+            let o = AVCaptureVideoDataOutput(); o.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]; o.alwaysDiscardsLateVideoFrames = true
+            o.setSampleBufferDelegate(self, queue: DispatchQueue(label: "ng.eye")); if self.s.canAddOutput(o) { self.s.addOutput(o) }
+            self.s.commitConfiguration(); self.s.startRunning(); DispatchQueue.main.async { Overlay.me.show(["caption": "Camera on"]) }
+        }
+    }
+    func captureOutput(_ o: AVCaptureOutput, didOutput b: CMSampleBuffer, from c: AVCaptureConnection) {
+        let t = ProcessInfo.processInfo.systemUptime; guard t - last > 0.08, let p = b.imageBuffer else { return }; last = t
+        CVPixelBufferLockBaseAddress(p, .readOnly); defer { CVPixelBufferUnlockBaseAddress(p, .readOnly) }
+        guard let m = CVPixelBufferGetBaseAddress(p) else { return }
+        out(m.assumingMemoryBound(to: UInt8.self), Int32(CVPixelBufferGetWidth(p)), Int32(CVPixelBufferGetHeight(p)), Int32(CVPixelBufferGetBytesPerRow(p)))
+    }
+}
+@_cdecl("ng_camera") public func ng_camera(_ f: @escaping @convention(c) (UnsafePointer<UInt8>, Int32, Int32, Int32) -> Void) { Eye.me.start(f) }
 let mic = AVAudioEngine()
 /// Sends the microphone to a speech engine as 16 kHz mono 16-bit sound.
 @_cdecl("ng_microphone") public func ng_microphone(_ pcm: @escaping @convention(c) (UnsafePointer<UInt8>, Int32) -> Void) {

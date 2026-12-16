@@ -9,6 +9,7 @@
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
+<key>NSCameraUsageDescription</key><string>noground shows your camera to the model when you turn that on.</string>
 <key>NSMicrophoneUsageDescription</key><string>noground listens so you can steer it by voice. Speech is recognized on this Mac.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>noground turns your speech into instructions on this Mac.</string>
 </dict></plist>

@@ -18,6 +18,7 @@ extern "C" {
     fn ng_show(json: *const c_char);
     fn ng_fake_user(kind: i32);
     fn ng_hands_free();
+    fn ng_camera(frame: extern "C" fn(*const u8, i32, i32, i32));
     fn ng_microphone(pcm: extern "C" fn(*const u8, i32));
     fn ng_read(p: *const u8, w: i32, h: i32, out: *mut c_char, len: i32);
 }
@@ -36,6 +37,12 @@ extern "C" fn frame(p: *const u8, w: i32, h: i32, stride: i32) {
     let src = unsafe { std::slice::from_raw_parts(p, stride * h) };
     let px = if stride == w * 4 { src.to_vec() } else { src.chunks_exact(stride).flat_map(|r| &r[..w * 4]).copied().collect() };
     if let Some(hub) = HUB.get() { hub.on_frame(w, h, px) }
+}
+extern "C" fn camera(p: *const u8, w: i32, h: i32, stride: i32) {
+    let (w, h, stride) = (w as usize, h as usize, stride as usize);
+    // SAFETY: as for `frame`.
+    let src = unsafe { std::slice::from_raw_parts(p, stride * h) };
+    if let Some(hub) = HUB.get() { hub.on_camera(w, h, src.chunks_exact(stride).flat_map(|r| &r[..w * 4]).copied().collect()) }
 }
 extern "C" fn user(kind: i32) { if let Some(h) = HUB.get() { if kind == 1 { h.stop() } else { h.user_input() } } }
 extern "C" fn text(s: *const c_char) {
@@ -57,6 +64,8 @@ extern "C" fn text(s: *const c_char) {
 pub struct Mac;
 impl Mac {
     pub fn start(hub: Arc<Hub>, record: Option<&str>) -> Arc<Mac> { let _ = HUB.set(hub); unsafe { ng_start(c(record.unwrap_or("")).as_ptr(), true, frame, user, text) }; Arc::new(Mac) }
+    /// Shows the camera to the model. macOS asks for permission the first time.
+    pub fn camera() { unsafe { ng_camera(camera) } }
     /// Sends 16 kHz mono sound from the microphone to a speech engine.
     pub fn microphone(to: Arc<std::sync::Mutex<Option<std::process::ChildStdin>>>) { let _ = MIC.set(to); unsafe { ng_microphone(pcm) } }
     /// Starts listening without a key held down.

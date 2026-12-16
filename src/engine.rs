@@ -21,9 +21,9 @@ pub enum In { Ev(Event), Frame, Backend(usize, u64, Out), Found(u32, Result<Opti
 
 /// The way in for everything that happens outside: new frames, the user, the models.
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-pub struct Hub { pub ears_ready: AtomicBool, pub asking: AtomicU32, pub deaf_until: AtomicU64, pub said_stop: AtomicBool, pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64 }
+pub struct Hub { pub ears_ready: AtomicBool, pub asking: AtomicU32, pub deaf_until: AtomicU64, pub said_stop: AtomicBool, camera: Mutex<std::collections::VecDeque<Frame>>, pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64 }
 impl Hub {
-    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { ears_ready: Default::default(), asking: Default::default(), deaf_until: Default::default(), said_stop: Default::default(), tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default() }), rx) }
+    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { ears_ready: Default::default(), asking: Default::default(), deaf_until: Default::default(), said_stop: Default::default(), camera: Default::default(), tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default() }), rx) }
     pub fn now(&self) -> u64 { self.t0.elapsed().as_millis() as u64 }
     pub fn on_frame(&self, w: usize, h: usize, px: Vec<u8>) {
         let f = Frame { w, h, t: self.now(), px: Arc::new(px) };
@@ -31,6 +31,15 @@ impl Hub {
         let mut s = self.frame.lock().unwrap(); s.0 = Some(f); s.1 += 1; drop(s);
         self.wake.notify_all();
         let _ = self.tx.send(In::Frame);
+    }
+    /// A new picture from the camera. Keeps about a second of them, and reports only real movement.
+    pub fn on_camera(&self, w: usize, h: usize, px: Vec<u8>) {
+        let f = Frame { w, h, t: self.now(), px: Arc::new(px) };
+        let mut c = self.camera.lock().unwrap();
+        if c.back().is_some_and(|b| f.t < b.t + 90) { return }
+        let moved = c.back().is_none_or(|b| camera_moved(b, &f));
+        c.push_back(f); if c.len() > 12 { c.pop_front(); } drop(c);
+        if moved { let _ = self.tx.send(In::Ev(Event::Changed)); }
     }
     pub fn latest(&self) -> Option<Frame> { self.frame.lock().unwrap().0.clone() }
     /// Called on the thread that sees the user's own input, so it takes effect before the scheduler even hears about it.
@@ -44,7 +53,7 @@ impl Hub {
     }
 }
 
-pub struct Opts { pub kind: Kind, pub policy: Policy, pub cfg: Cfg, pub max_turns: u32, pub hold_ms: u64, pub log: Option<std::fs::File>, pub once: bool, pub video: bool, pub ahead: bool, pub speak: bool }
+pub struct Opts { pub kind: Kind, pub policy: Policy, pub cfg: Cfg, pub max_turns: u32, pub hold_ms: u64, pub log: Option<std::fs::File>, pub once: bool, pub video: bool, pub ahead: bool, pub speak: bool, pub compact: bool }
 
 #[derive(Clone, Debug, Default)]
 pub struct Stats { pub turns: u32, pub usage: Usage, pub model: i32, pub batch: i32, pub reflex: u32, pub clicks: u32, pub first_token_ms: Vec<u64>, pub finished: Option<String> }
@@ -55,7 +64,7 @@ struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>,
+    reflex: Option<Reflex>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -76,14 +85,14 @@ impl Engine {
         if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None }
+            reflex: None, sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
 
     pub fn run(mut self) -> Stats {
         loop {
-            match self.rx.recv_timeout(Duration::from_millis(5)) {
+            match self.rx.recv_timeout(Duration::from_millis(if self.held.is_empty() { 5 } else { 1 })) {
                 Ok(In::Found(id, r)) => self.on_found(id, r),
                 Ok(In::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(In::Ev(e)) => {
@@ -98,6 +107,7 @@ impl Engine {
                 Err(RecvTimeoutError::Timeout) => self.feed(Event::Tick),
             }
             self.run_checks();
+            self.run_timed();
             if self.o.once && (self.stats.finished.is_some() || self.state.mode == crate::sched::Mode::Stop) { break }
         }
         self.end_reflex();
@@ -140,14 +150,32 @@ impl Engine {
 
     fn picture(&mut self) -> Option<Vec<u8>> {
         let f = self.hub.latest()?;
-        let c = self.look.take().or(self.last).unwrap_or(Pt { x: f.w as f64 / 2.0, y: f.h as f64 / 2.0 });
-        let mut m = Map::layout(f.w, f.h, c);
-        m.thousandths = matches!(self.o.kind, Kind::Local { .. });
         let s = self.os.scale();
+        let camera: Vec<Frame> = { let c = self.hub.camera.lock().unwrap(); let n = c.len(); [1, 5, 9].iter().filter_map(|b| c.get(n.wrapping_sub(*b)).cloned()).collect() };
+        let local = matches!(self.o.kind, Kind::Local { .. });
+        let asked = self.look.take();
+        // The eye goes where the model asked, else to what changed since it last looked, else to the last click.
+        let (spots, share) = self.guard.as_ref().map_or((vec![], 1.0), |g| changed_spots(g.basis(), &f, (32.0 * s) as usize));
+        // Something that moved changes two places: where it was, which is often where we just clicked, and where it is now.
+        let away = |r: &&Rect| self.last.is_none_or(|p| p.x < r.x as f64 || p.y < r.y as f64 || p.x > (r.x + r.w) as f64 || p.y > (r.y + r.h) as f64);
+        let area = spots.iter().find(away).or(spots.first()).copied();
+        let moved = area.map(|r| Pt { x: r.x as f64 + r.w as f64 / 2.0, y: r.y as f64 + r.h as f64 / 2.0 });
+        let fits = |w: f64, h: f64| area.is_some_and(|r| r.w as f64 <= w && r.h as f64 <= h);
+        let known = self.o.compact && !local && self.small < 6 && self.guard.is_some() && asked.is_none();
+        if known && camera.is_empty() && !self.guard.as_ref().is_some_and(|g| material_change(g.basis(), &f)) {
+            self.small += 1; self.log(json!({"picture": "none, unchanged"})); return None // the model still has the last picture, and its points still hold
+        }
+        let zoom = if s > 1.5 { 2 } else { 1 };
+        let small = !camera.is_empty() && asked.is_none() || known && share < 0.04 && spots.len() <= 4 && fits(370.0 * zoom as f64, 280.0 * zoom as f64);
+        let c = asked.or(moved.filter(|_| small || fits(GRID_W as f64 * 1.3, 380.0))).or(self.last).unwrap_or(Pt { x: f.w as f64 / 2.0, y: f.h as f64 / 2.0 });
+        let mut m = if small { Map::compact(f.w, f.h, c, zoom) } else { Map::layout(f.w, f.h, c) };
+        self.small = if small { self.small.saturating_add(1) } else { 0 };
+        m.thousandths = local;
         let ptr = self.os.pointer().map(|p| Pt { x: p.x * s, y: p.y * s });
         let mut rgb = compose(&f, &m, ptr);
         let moving = self.o.video && strip(&self.thumbs, self.hub.now()).is_some_and(|s| add_strip(&mut rgb, &mut m, &s));
-        self.log(json!({"video": moving}));
+        let room = !camera.is_empty() && add_camera(&mut rgb, &mut m, &camera[0], &camera[1..]);
+        self.log(json!({"video": moving, "picture": [m.w, m.h], "camera": room}));
         let j = jpeg(&rgb, m.w, m.h);
         if let Ok(d) = std::env::var("NOGROUND_DEBUG") { let _ = std::fs::write(format!("{d}/look-{}.jpg", self.stats.turns), &j); }
         self.os.show(json!({"eye": [m.src.x as f64 / s, m.src.y as f64 / s, m.src.w as f64 / s, m.src.h as f64 / s]}));
@@ -159,7 +187,7 @@ impl Engine {
     fn carry_out(&mut self, f: Effect) {
         if !matches!(f, Effect::Send { .. }) { self.log(json!({"out": format!("{f:?}")})) }
         match f {
-            Effect::Epoch(e) => { self.hub.gate.epoch.store(e, SeqCst); self.checks.clear(); self.moved.clear(); self.waiting = None; self.until = None }
+            Effect::Epoch(e) => { self.hub.gate.epoch.store(e, SeqCst); self.checks.clear(); self.moved.clear(); self.waiting = None; self.held.clear(); self.due = 0; self.until = None }
             Effect::Halt(h) => { self.hub.gate.halt.store(h, SeqCst); if !h { self.hub.gate.epoch.store(self.state.epoch, SeqCst) } else { self.os.show(json!({"state": "stopped"})) } }
             Effect::Spawn(i, handoff) => self.spawn(i, handoff),
             Effect::Kill(i) => { let mut s = self.slots.lock().unwrap(); s[i].gen += 1; s[i].warm = 0; s[i].s = None }
@@ -169,6 +197,7 @@ impl Engine {
                 if self.stats.turns >= self.o.max_turns { self.stats.finished = Some("stopped: turn limit reached".into()); return self.feed(Event::Stop) }
                 let j = self.picture();
                 self.stats.turns += 1;
+                let status = format!("{status}{}\n{}", if j.is_none() { "\nThe screen looks the same as in your last picture." } else { "" }, self.clock());
                 self.log(json!({"send": status, "jpeg": j.as_ref().map(|j| j.len())}));
                 (self.sent, self.first) = (Instant::now(), false);
                 if let Some(s) = &mut self.slots.lock().unwrap()[slot].s { s.send(j.as_deref(), &status) }
@@ -206,7 +235,7 @@ impl Engine {
     }
 
     fn spawn(&mut self, i: usize, handoff: String) {
-        let gen = { let mut s = self.slots.lock().unwrap(); s[i].gen += 1; s[i].warm = 2; s[i].s = None; s[i].gen };
+        let gen = { let mut s = self.slots.lock().unwrap(); s[i].gen += 1; s[i].warm = 2; s[i].s = None; self.small = 99; s[i].gen };
         let j = self.hub.latest().map(|f| { let m = Map::layout(f.w, f.h, Pt { x: f.w as f64 / 2.0, y: f.h as f64 / 2.0 }); jpeg(&compose(&f, &m, None), m.w, m.h) });
         let (hub, slots, kind, sys) = (self.hub.clone(), self.slots.clone(), self.o.kind.clone(), self.system.clone());
         std::thread::spawn(move || {
@@ -228,6 +257,15 @@ impl Engine {
             let Some(mut f) = self.hub.latest() else { self.checks.push(a); continue };
             f.t = self.hub.now(); // the newest frame is the screen right now: frames arrive only when something changes
             let s = self.os.scale();
+            if let Action::Pause(_) | Action::At(_) = a.action {
+                let now = self.hub.now();
+                let at = match a.action {
+                    Action::Pause(n) => self.due.max(if self.due + 400 < now { now } else { 0 }) + n as u64, // counts from the last timed line, so beats do not drift
+                    Action::At(t) => { let want = t as i64 * 100; let is = wall_ms() as i64 % 60000; let d = (want - is).rem_euclid(60000); now + if d > 45000 { 0 } else { d as u64 } } // late lines run at once, so a late reply catches up
+                    _ => now,
+                };
+                self.due = at; self.held.push((a, at)); continue
+            }
             if let Action::Name(l) | Action::See(l) = &a.action { self.seek(a.id, l.clone()); self.waiting = Some(a); continue }
             if !a.reflex && a.action.points().iter().any(|p| self.map.to_screen(*p).is_none()) { self.feed(Event::Checked { act: a.id, fresh: true, verdict: Verdict::Refuse("that point is outside the picture".into()) }); continue }
             let mut at = if a.reflex { a.action.point().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }) } else { a.action.point().and_then(|p| self.map.to_screen(p)) };
@@ -244,6 +282,18 @@ impl Engine {
             let verdict = safety::classify(&a.action, &t, &self.o.policy);
             self.feed(Event::Checked { act: a.id, fresh: fresh == Fresh::Yes, verdict });
         }
+    }
+
+    /// Lets timed lines go when their moment comes.
+    fn run_timed(&mut self) {
+        let now = self.hub.now();
+        while let Some(i) = self.held.iter().position(|h| h.1 <= now) { let (a, _) = self.held.remove(i); self.feed(Event::Checked { act: a.id, fresh: true, verdict: Verdict::Allow }) }
+    }
+    /// The time, as the user's clock shows it, and how long since the last look.
+    fn clock(&mut self) -> String {
+        let (h, m, s) = local_time(); let now = self.hub.now();
+        let since = self.seen_at.replace(now).map(|t| format!(", {:.1} s since your last look", (now - t) as f64 / 1000.0)).unwrap_or_default();
+        format!("time {h:02}:{m:02}:{s:04.1}{since}")
     }
 
     /// Watches for something with these words on it, in the background, for up to four seconds.
@@ -367,5 +417,13 @@ impl Engine {
         });
     }
     fn end_reflex(&mut self) { if let Some(r) = self.reflex.take() { r.stop.store(true, SeqCst); *r.busy.0.lock().unwrap() = false; r.busy.1.notify_all(); self.os.show(json!({"reflex": false})) } }
+}
+fn wall_ms() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
+fn local_time() -> (i32, i32, f64) {
+    // C's struct tm starts with seconds, minutes, hours; the rest is only reserved space.
+    extern "C" { fn localtime_r(t: *const i64, out: *mut [i32; 16]) -> *mut [i32; 16]; }
+    let ms = wall_ms(); let (t, mut b) = ((ms / 1000) as i64, [0i32; 16]);
+    unsafe { localtime_r(&t, &mut b) };
+    (b[2], b[1], b[0] as f64 + (ms % 1000) as f64 / 1000.0)
 }
 fn pack(p: Pt) -> P { P { x: p.x.max(0.0) as u16, y: p.y.max(0.0) as u16 } }
