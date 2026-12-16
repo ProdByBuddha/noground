@@ -68,4 +68,4 @@ Sonnet 5.5, effort low, Claude Code 2.1.346 (Linux) and 2.1.348 (Mac). Linux, 30
 | planning ahead | 5 of 5 | 6.5 s | 3 |
 | looking after every step | 5 of 5 | 9.9 s | 8 |
 
-**Talking, hands-free:** from the moment the sentence counts as finished (0.8 s without a new word) to the first click: 127 to 410 ms over four spoken instructions. Tested with computer speech played into the real recognizer (`tests/voice_live.py`).
+**Talking, hands-free:** from the moment the sentence counts as finished (0.8 s without a new word) to the first click: median 357 ms, from 127 to 1,075 ms over nine spoken instructions. Thinking early costs extra looks: a long sentence can restart it several times. Tested with computer speech played into the real recognizer (`tests/voice_live.py`).

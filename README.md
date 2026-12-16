@@ -54,7 +54,7 @@ To start by voice instead of a typed task, run it with `--listen` and just talk.
 
 Four more things help:
 - **Planning ahead (Mac).** Claude can write `c Export` for a button that is not on the screen yet. noground reads the screen on your Mac, waits for it to appear, and clicks it. A ten-step export took 6.5 s and 3 looks, against 9.9 s and 8 looks going step by step. If two things have the same text, it asks Claude instead of guessing.
-- **Starting early (Mac, hands-free).** Claude starts working on your words at a short pause, but nothing is clicked until you have finished. The first action then comes about a quarter of a second after that.
+- **Starting early (Mac, hands-free).** Claude starts working on your words at a short pause, but nothing is clicked until you have finished. The first action usually comes about a third of a second after that (median 357 ms, slowest 1.1 s over nine tries).
 - **Following.** If the thing Claude pointed at has moved but looks the same, the click goes to where it is now. If two things look alike, nothing is clicked and Claude looks again.
 - **Video.** When something is moving, the picture includes four small frames from the last second, so Claude can see direction.
 
