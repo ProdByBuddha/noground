@@ -40,7 +40,7 @@ impl Hub {
     }
 }
 
-pub struct Opts { pub kind: Kind, pub policy: Policy, pub cfg: Cfg, pub max_turns: u32, pub hold_ms: u64, pub log: Option<std::fs::File>, pub once: bool }
+pub struct Opts { pub kind: Kind, pub policy: Policy, pub cfg: Cfg, pub max_turns: u32, pub hold_ms: u64, pub log: Option<std::fs::File>, pub once: bool, pub video: bool }
 
 #[derive(Clone, Debug, Default)]
 pub struct Stats { pub turns: u32, pub usage: Usage, pub model: i32, pub batch: i32, pub reflex: u32, pub clicks: u32, pub first_token_ms: Vec<u64>, pub finished: Option<String> }
@@ -51,7 +51,7 @@ struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool,
+    reflex: Option<Reflex>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -71,7 +71,7 @@ impl Engine {
         let system = prompt(&o.kind);
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true }
+            reflex: None, sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new() }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
@@ -107,6 +107,7 @@ impl Engine {
     fn on_frame(&mut self) {
         let Some(f) = self.hub.latest() else { return };
         if let Some(g) = &mut self.guard { g.seen(&f) }
+        if self.o.video && self.thumbs.back().is_none_or(|t| f.t >= t.t + 90) { self.thumbs.push_back(Thumb::of(&f)); if self.thumbs.len() > 16 { self.thumbs.pop_front(); } }
         if let Some((p, base, m)) = &self.until { if let Some(c) = m.to_screen(*p) { if !patch_same(base, &f, c, (24.0 * self.os.scale()) as usize) { self.until = None; self.feed(Event::Until) } } }
         if self.signalled.as_ref().is_none_or(|s| material_change(s, &f)) { self.signalled = Some(f); self.feed(Event::Changed) }
     }
@@ -136,7 +137,10 @@ impl Engine {
         m.thousandths = matches!(self.o.kind, Kind::Local { .. });
         let s = self.os.scale();
         let ptr = self.os.pointer().map(|p| Pt { x: p.x * s, y: p.y * s });
-        let j = jpeg(&compose(&f, &m, ptr), m.w, m.h);
+        let mut rgb = compose(&f, &m, ptr);
+        let moving = self.o.video && strip(&self.thumbs, self.hub.now()).is_some_and(|s| add_strip(&mut rgb, &mut m, &s));
+        self.log(json!({"video": moving}));
+        let j = jpeg(&rgb, m.w, m.h);
         if let Ok(d) = std::env::var("NOGROUND_DEBUG") { let _ = std::fs::write(format!("{d}/look-{}.jpg", self.stats.turns), &j); }
         self.os.show(json!({"eye": [m.src.x as f64 / s, m.src.y as f64 / s, m.src.w as f64 / s, m.src.h as f64 / s]}));
         self.guard = Some(Guard::new(f.clone(), s));
@@ -147,7 +151,7 @@ impl Engine {
     fn carry_out(&mut self, f: Effect) {
         if !matches!(f, Effect::Send { .. }) { self.log(json!({"out": format!("{f:?}")})) }
         match f {
-            Effect::Epoch(e) => { self.hub.gate.epoch.store(e, SeqCst); self.checks.clear(); self.until = None }
+            Effect::Epoch(e) => { self.hub.gate.epoch.store(e, SeqCst); self.checks.clear(); self.moved.clear(); self.until = None }
             Effect::Halt(h) => { self.hub.gate.halt.store(h, SeqCst); if !h { self.hub.gate.epoch.store(self.state.epoch, SeqCst) } else { self.os.show(json!({"state": "stopped"})) } }
             Effect::Spawn(i, handoff) => self.spawn(i, handoff),
             Effect::Kill(i) => { let mut s = self.slots.lock().unwrap(); s[i].gen += 1; s[i].warm = 0; s[i].s = None }
@@ -208,9 +212,16 @@ impl Engine {
             f.t = self.hub.now(); // the newest frame is the screen right now: frames arrive only when something changes
             let s = self.os.scale();
             if !a.reflex && a.action.points().iter().any(|p| self.map.to_screen(*p).is_none()) { self.feed(Event::Checked { act: a.id, fresh: true, verdict: Verdict::Refuse("that point is outside the picture".into()) }); continue }
-            let at = if a.reflex { a.action.point().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }) } else { a.action.point().and_then(|p| self.map.to_screen(p)) };
-            let fresh = match (&mut self.guard, at) { (Some(g), Some(p)) if !a.free => g.check(&f, p), _ => Fresh::Yes };
+            let mut at = if a.reflex { a.action.point().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }) } else { a.action.point().and_then(|p| self.map.to_screen(p)) };
+            let mut fresh = match (&mut self.guard, at) { (Some(g), Some(p)) if !a.free => g.check(&f, p), _ => Fresh::Yes };
             if fresh == Fresh::Wait { self.checks.push(a); continue }
+            // The target changed. If the same thing is now somewhere else, go to it. Safety is checked at the new place.
+            if fresh == Fresh::Stale && matches!(a.action, Action::Click(..) | Action::Double(_) | Action::Right(_)) {
+                if let (Some(g), Some(p)) = (&self.guard, at) { if let Some(q) = follow(g.basis(), &f, p, s) {
+                    self.log(json!({"followed": [p.x as i32, p.y as i32, q.x as i32, q.y as i32]}));
+                    self.moved.insert(a.id, q); at = Some(q); fresh = Fresh::Yes;
+                } }
+            }
             let t = self.os.probe(at.map(|p| Pt { x: p.x / s, y: p.y / s }));
             let verdict = safety::classify(&a.action, &t, &self.o.policy);
             self.feed(Event::Checked { act: a.id, fresh: fresh == Fresh::Yes, verdict });
@@ -220,7 +231,7 @@ impl Engine {
     fn inject(&mut self, a: Act) {
         let s = self.os.scale();
         // A reflex reports screen points directly; the model's points go through the picture it was shown.
-        let px: Vec<Pt> = if a.reflex { a.action.points().iter().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }).collect() } else { a.action.points().iter().filter_map(|p| self.map.to_screen(*p)).collect() };
+        let px: Vec<Pt> = if a.reflex { a.action.points().iter().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }).collect() } else if let Some(q) = self.moved.remove(&a.id) { vec![q] } else { a.action.points().iter().filter_map(|p| self.map.to_screen(*p)).collect() };
         let pts: Vec<Pt> = px.iter().map(|p| Pt { x: p.x / s, y: p.y / s }).collect();
         if !a.reflex { if let Some(p) = px.last() { self.last = Some(*p) } if let Some(g) = &mut self.guard { for p in &px { g.acted(*p, self.hub.now()) } } }
         let n = match a.action { Action::Click(_, n) => n as u32, Action::Double(_) => 2, Action::Right(_) => 1, _ => 0 };

@@ -17,6 +17,7 @@ extern "C" {
     fn ng_pointer(x: *mut f64, y: *mut f64);
     fn ng_show(json: *const c_char);
     fn ng_fake_user(kind: i32);
+    fn ng_hands_free();
 }
 static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
 fn c(s: &str) -> CString { CString::new(s.replace('\0', "")).unwrap() }
@@ -45,6 +46,8 @@ extern "C" fn text(s: *const c_char) {
 pub struct Mac;
 impl Mac {
     pub fn start(hub: Arc<Hub>, record: Option<&str>) -> Arc<Mac> { let _ = HUB.set(hub); unsafe { ng_start(c(record.unwrap_or("")).as_ptr(), true, frame, user, text) }; Arc::new(Mac) }
+    /// Starts listening without a key held down.
+    pub fn hands_free() { unsafe { ng_hands_free() } }
     /// For tests: "2500:0,4000:2" moves the mouse as the user after 2.5 s and presses Escape twice after 4 s.
     pub fn pretend_user(plan: String) { std::thread::spawn(move || { let t = std::time::Instant::now(); for (at, k) in plan.split(',').filter_map(|s| s.split_once(':')) {
         std::thread::sleep(std::time::Duration::from_millis(at.parse().unwrap_or(0)).saturating_sub(t.elapsed())); unsafe { ng_fake_user(k.parse().unwrap_or(0)) } } }); }

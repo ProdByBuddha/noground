@@ -65,6 +65,39 @@ proptest! {
     assert_eq!(g.check(&i.frame(151), at), Fresh::Yes);
     assert_eq!(g.check(&moved.frame(400), at), Fresh::Stale);
 }
+#[test] fn video_strip_shows_motion_and_is_never_clickable() {
+    let mut seen = std::collections::VecDeque::new();
+    for i in 0..10usize { let mut s = Img::new(1600, 900, BG); s.rect(100 + i * 100, 400, 80, 80, ORANGE); seen.push_back(Thumb::of(&s.frame(1000 + i as u64 * 100))); }
+    let now = 1950; let s = strip(&seen, now).expect("the screen was moving");
+    assert_eq!(s.iter().map(|t| t.t).collect::<Vec<_>>(), [1000, 1300, 1600, 1800], "what was on screen 900, 600, 300 and 100 ms ago");
+    assert!(strip(&seen, 5000).is_none(), "nothing moved lately");
+    let f = Img::new(1600, 900, BG).frame(now); let mut m = Map::layout(1600, 900, Pt { x: 800.0, y: 450.0 });
+    let (mut rgb, old) = (compose(&f, &m, None), m.h);
+    assert!(add_strip(&mut rgb, &mut m, &s)); assert_eq!(rgb.len(), m.w * m.h * 3); assert!(m.h <= 999);
+    for y in old..m.h { for x in (0..768).step_by(50) { assert_eq!(m.to_screen(P { x, y: y as u16 }), None) } }
+    let orange_x = |i: usize| (0..192).find(|x| { let o = ((old + 4 + 49) * m.w + i * 192 + x + 2) * 3; rgb[o] > 200 && rgb[o + 1] < 120 }).expect("target visible in the strip");
+    assert!(orange_x(0) < orange_x(1) && orange_x(1) < orange_x(2) && orange_x(2) < orange_x(3), "it moves to the right");
+    // A screen too tall for the strip is left alone.
+    let t = Img::new(900, 1600, BG).frame(0); let mut m = Map::layout(900, 1600, Pt { x: 1.0, y: 1.0 }); let mut rgb = compose(&t, &m, None); let n = rgb.len();
+    let tall: Vec<_> = (0..4).map(|_| Thumb::of(&t)).collect(); assert!(!add_strip(&mut rgb, &mut m, &tall)); assert_eq!(rgb.len(), n);
+}
+#[test] fn follows_a_target_that_moved_but_never_guesses() {
+    let mut a = Img::new(1600, 900, BG); a.disc(500, 400, 32, ORANGE); let a = a.frame(0); let p = Pt { x: 503.0, y: 396.0 };
+    for (x, y) in [(560, 400), (500, 300), (731, 533), (333, 441), (505, 404)] {
+        let mut b = Img::new(1600, 900, BG); b.disc(x, y, 32, ORANGE); let q = follow(&a, &b.frame(1), p, 1.0).expect("found");
+        assert!((q.x - x as f64 - 3.0).hypot(q.y - y as f64 + 4.0) < 12.0, "{x},{y} gave {q:?}");
+    }
+    let mut two = Img::new(1600, 900, BG); two.disc(600, 400, 32, ORANGE); two.disc(400, 300, 32, ORANGE);
+    assert_eq!(follow(&a, &two.frame(1), p, 1.0), None, "two lookalikes: ask the model again");
+    assert_eq!(follow(&a, &Img::new(1600, 900, BG).frame(1), p, 1.0), None, "it is gone");
+    let mut other = Img::new(1600, 900, BG); other.disc(560, 400, 32, BLUE);
+    assert_eq!(follow(&a, &other.frame(1), p, 1.0), None, "a different thing appeared");
+    // The button itself changed but everything around it stayed: the surroundings must not count as a match.
+    let card = |c: [u8; 3]| { let mut i = Img::new(1600, 900, BG); for k in 0..6 { i.rect(430 + k * 26, 330, 12, 12, BLUE); i.rect(430 + k * 26, 470, 12, 12, BLUE) } i.rect(470, 385, 60, 30, c); i };
+    assert_eq!(follow(&card(ORANGE).frame(0), &card([40, 180, 40]).frame(1), Pt { x: 500.0, y: 400.0 }, 1.0), None, "same place, different button");
+    let mut far = Img::new(1600, 900, BG); far.disc(1300, 400, 32, ORANGE);
+    assert_eq!(follow(&a, &far.frame(1), p, 1.0), None, "too far away to be sure");
+}
 #[test] fn small_flickers_are_not_worth_a_turn() {
     let a = Img::new(1512, 982, BG); let mut b = Img::new(1512, 982, BG); b.rect(500, 500, 2, 18, [255; 3]);
     assert!(!material_change(&a.frame(0), &b.frame(1)), "a caret");

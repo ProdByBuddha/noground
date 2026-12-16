@@ -2,16 +2,17 @@
 
 ![noground](media/logo/noground-logo.png)
 
-A frontier model using your computer in real time, on the subscription you already pay for.
+A frontier model using your computer in real time.
 
-noground shows Claude (or GPT through Codex) a small picture of your screen and runs what it writes back, line by line, as the words arrive. There are no tool calls and no API keys. The model makes every decision; local code only carries them out, pauses them or refuses them.
+noground shows Claude (or GPT through Codex) a small picture of your screen and runs what it writes back, line by line, as the words arrive. It talks to Claude by running your own installed copy of Claude Code, unmodified; noground never sees your login. There are no tool calls and no API keys. The model makes every decision; local code only carries them out, pauses them or refuses them.
 
 https://github.com/tcmartin/noground/raw/main/media/final/noground-wide.mp4
 
 ## What you need
 
 - A Mac with Apple silicon on macOS 15 or later, or Linux with an X11 screen
-- [Claude Code](https://claude.com/claude-code), signed in to a paid Claude plan
+- [Claude Code](https://claude.com/claude-code), signed in. **Use version 2.1.346 or newer: it answers about twice as fast as 2.1.312** (514 ms against 1,043 ms here)
+- Heavy automated use may count against your plan differently from everyday use. Check [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance) for your case
 - Rust, and Xcode's command line tools on a Mac
 
 It sends a picture about once a second while it works, so it uses your plan's allowance quickly. `--max-turns` sets a limit.
@@ -33,8 +34,11 @@ target/release/noground run "Fill in this form from the note on the left"
 While it works:
 - **Move your mouse** to take over. Say or type "go on" to hand back.
 - **Escape twice** stops everything.
-- **Hold right Option** to talk, or press **Ctrl+Option+Space** to type. (Mac)
+- **Hold right Option** to talk, **tap it twice** for hands-free, or press **Ctrl+Option+Space** to type. (Mac)
+- **Say "stop"** to stop, and "yes" or "no" to answer a question.
 - **Enter or Escape** answers a yes/no box. It asks before buttons such as Send, Delete or Pay.
+
+To start by voice instead of a typed task, run it with `--listen` and just talk. Speech is recognized on your Mac.
 
 `noground --help` lists the options. Start with `--apps "Google Chrome"` so it has to ask before touching anything else.
 
@@ -44,9 +48,13 @@ While it works:
 
 | label | what happens | measured (Linux, Sonnet 5.5) |
 |---|---|---|
-| MODEL | a new look before every action | 90 landed clicks a minute |
+| MODEL | a new look before every action | 96 landed clicks a minute on a jumping target, 78 on a drifting one |
 | BATCH | many actions from one look | 60 clicks in 0.84 s |
-| REFLEX | the model boxes something and says "click this wherever it appears"; local code does it | 1,156 to 1,698 landed clicks a minute |
+| REFLEX | the model boxes something and says "click this wherever it appears"; local code does it | 1,156 to 1,728 landed clicks a minute |
+
+Two more things help:
+- **Following.** If the thing Claude pointed at has moved but looks the same, the click goes to where it is now. If two things look alike, nothing is clicked and Claude looks again.
+- **Video.** When something is moving, the picture includes four small frames from the last second, so Claude can see direction.
 
 Full numbers, conditions and the comparison with Skydive are in [docs/RESULTS.md](docs/RESULTS.md).
 
@@ -61,7 +69,7 @@ That does not cover everything:
 - On Linux there are no labels yet, so only the app list and the model's own judgement protect you.
 - Linux means X11 for now. The Wayland desktop is not supported.
 - Codex support is written but has not completed a live run.
-- Voice on the Mac is written but has not been tested with a real voice.
+- Voice works on the Mac and was tested with recorded computer speech, not yet with a person in a noisy room. Linux has no voice yet.
 - Local Qwen 4 connects and aims well, but does not follow the instructions reliably.
 
 ## Build and test

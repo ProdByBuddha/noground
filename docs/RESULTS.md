@@ -33,3 +33,28 @@ OpenAI says Skydive can click "over 300 times per minute" in its Fastest mode, o
 - With a fresh look for every click, noground is **slower**: 90 a minute at best.
 - With a reflex it is **faster**: 1,156 a minute on a drifting target. That is a different thing: the model sets the rule once and local code carries it out.
 - Terra (through Codex) has not been measured yet. That is next.
+
+## Update, December 16, 2026
+
+Sonnet 5.5, effort low, Claude Code 2.1.346 (Linux) and 2.1.348 (Mac). Linux, 30 s runs:
+
+| test | label | landed hits | per minute | misses | median reaction | tokens per hit |
+|---|---|---|---|---|---|---|
+| drifting target, before following was added | MODEL | 0 to 2 (40 s) | 0 to 3 | 12 to 332 | - | - |
+| drifting target, 120 px/s | MODEL | 39 | 78 | 0 | 816 ms | 1,004 |
+| drifting target, 200 px/s | MODEL | 36 | 72 | 0 | 852 ms | 991 |
+| jumping target | MODEL | 48 | 96 | 0 | 619 ms | 914 |
+| drifting target | REFLEX | 864 | 1,728 | 1 | 33 ms | 3.6 |
+
+**What did and did not make the model answer sooner** (median time to first text, same picture)
+
+| change | result |
+|---|---|
+| newer Claude Code (2.1.312 to 2.1.346, same Mac, alternating turns) | 1,043 ms to 514 ms |
+| no picture at all | 963 ms against 1,238 ms with one (old version) |
+| picture a fifth of the size | 1,096 ms against 1,238 ms (old version) |
+| Haiku 5.5 instead of Sonnet 5.5 | about 60 to 100 ms sooner; 82 hits a minute against 86 on the jumping target |
+| thinking turned off | no clear change |
+| three sessions racing on the same picture | about 10% sooner for three times the tokens |
+
+**Video strip:** asked which way a circle was moving, Claude was right 8 of 8 times with the strip and 6 of 8 without it. It does not improve aim by itself.

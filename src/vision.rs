@@ -93,6 +93,51 @@ pub fn compose(f: &Frame, m: &Map, pointer: Option<Pt>) -> Vec<u8> {
     out
 }
 
+/// A small picture of the screen at one moment, for the motion strip.
+#[derive(Clone)]
+pub struct Thumb { pub t: u64, pub w: usize, pub h: usize, pub px: Arc<Vec<u8>> }
+pub const STRIP: usize = 4;
+/// How long ago each picture in the strip was taken, oldest first, in milliseconds.
+pub const STRIP_AGES: [u64; STRIP] = [900, 600, 300, 100];
+
+impl Thumb {
+    pub fn of(f: &Frame) -> Thumb {
+        let w = GRID_W / STRIP; let h = (w * f.h / f.w).max(1);
+        let mut px = Vec::with_capacity(w * h * 3);
+        for y in 0..h { for x in 0..w {
+            // Four samples per pixel: enough to see things move, cheap enough to do on every frame.
+            let at = |i: usize, j: usize| f.at(((x * 2 + i) * f.w / (w * 2)).min(f.w - 1), ((y * 2 + j) * f.h / (h * 2)).min(f.h - 1));
+            let s = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+            for c in [2, 1, 0] { px.push((s.iter().map(|p| p[c] as u32).sum::<u32>() / 4) as u8) }
+        } }
+        Thumb { t: f.t, w, h, px: Arc::new(px) }
+    }
+}
+
+/// Picks what the screen showed at each of `STRIP_AGES`. Nothing is returned unless the screen really was moving.
+pub fn strip(seen: &std::collections::VecDeque<Thumb>, now: u64) -> Option<Vec<Thumb>> {
+    if seen.iter().filter(|t| t.t + 1000 >= now).count() < 4 { return None }
+    // Frames arrive only on change, so the screen at time T is the newest frame from before T.
+    let v: Vec<Thumb> = STRIP_AGES.iter().filter_map(|a| seen.iter().rev().find(|t| t.t + a <= now).or(seen.front()).cloned()).collect();
+    (v.len() == STRIP && v.windows(2).filter(|w| !Arc::ptr_eq(&w[0].px, &w[1].px)).count() >= 2).then_some(v)
+}
+
+/// Adds the strip under the picture. Returns false, changing nothing, if the result would be too tall for three-digit points.
+pub fn add_strip(rgb: &mut Vec<u8>, m: &mut Map, s: &[Thumb]) -> bool {
+    let h = s.iter().map(|t| t.h).max().unwrap_or(0);
+    if h == 0 || m.h + GUTTER + h > 999 || m.w != GRID_W { return false }
+    let top = m.h;
+    rgb.extend([255, 0, 0].repeat(m.w * GUTTER));
+    rgb.resize(rgb.len() + m.w * h * 3, 0);
+    for (i, t) in s.iter().enumerate() { for y in 0..t.h {
+        let o = ((top + GUTTER + y) * m.w + i * t.w) * 3;
+        rgb[o..o + t.w * 3].copy_from_slice(&t.px[y * t.w * 3..(y + 1) * t.w * 3]);
+        if i > 0 { rgb[o..o + 3].copy_from_slice(&[255, 0, 0]) } // a thin line between pictures
+    } }
+    m.h += GUTTER + h;
+    true
+}
+
 pub fn jpeg(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut v = vec![];
     jpeg_encoder::Encoder::new(&mut v, 80).encode(rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).expect("encoding to memory");
@@ -177,13 +222,21 @@ impl Pattern {
         Some(Pattern { k, w, h, cuts, full: (r.w, r.h) })
     }
     /// Centre of the best match, if it is close enough to the pattern.
-    pub fn find(&self, f: &Frame) -> Option<Pt> {
-        let (sw, sh, s) = shrink(f, Rect { x: 0, y: 0, w: f.w, h: f.h }, self.k);
-        if sw < self.w || sh < self.h { return None }
+    pub fn find(&self, f: &Frame) -> Option<Pt> { self.search(f, Rect { x: 0, y: 0, w: f.w, h: f.h }).first().copied() }
+
+    /// Centre of the only match inside `area`. None if there are two lookalikes: guessing between them is the model's job.
+    pub fn find_only(&self, f: &Frame, area: Rect) -> Option<Pt> { match self.search(f, area)[..] { [p] => Some(p), _ => None } }
+
+    /// The best match, then the best one that does not overlap it.
+    fn search(&self, f: &Frame, area: Rect) -> Vec<Pt> {
+        let (sw, sh, s) = shrink(f, area, self.k);
+        if sw < self.w || sh < self.h { return vec![] }
         // Misalignment of up to half a cell blurs edges, so the limit is loose per cell but tight for a different colour.
         let limit = (self.w * self.h * 3) as i32 * 26;
         let (cx, cy) = (self.w / 2, self.h / 2);
-        let mut best = (limit, None);
+        let mut hits: Vec<(i32, Pt)> = vec![];
+        let (ox, oy) = (self.full.0 as f64 / 2.0 + area.x as f64, self.full.1 as f64 / 2.0 + area.y as f64);
+        let apart = (self.full.0.min(self.full.1) as f64 / 2.0).max(self.k as f64 * 2.0);
         for (dx, dy, px) in &self.cuts {
             let mid = px[cy * self.w + cx];
             for y in 0..=sh - self.h { for x in 0..=sw - self.w {
@@ -193,11 +246,54 @@ impl Pattern {
                 for ty in 0..self.h {
                     let (a, b) = (&s[(y + ty) * sw + x..][..self.w], &px[ty * self.w..][..self.w]);
                     for (p, q) in a.iter().zip(b) { sum += ((p[0] - q[0]).abs() + (p[1] - q[1]).abs() + (p[2] - q[2]).abs()) as i32 }
-                    if sum >= best.0 { break }
+                    if sum >= limit { break }
                 }
-                if sum < best.0 { best = (sum, Some(Pt { x: (x * self.k) as f64 - *dx as f64 + self.full.0 as f64 / 2.0, y: (y * self.k) as f64 - *dy as f64 + self.full.1 as f64 / 2.0 })) }
+                if sum >= limit { continue }
+                let at = Pt { x: (x * self.k) as f64 - *dx as f64 + ox, y: (y * self.k) as f64 - *dy as f64 + oy };
+                // Keep the best hit of each spot, and at most two spots.
+                if let Some(h) = hits.iter_mut().find(|h| (h.1.x - at.x).hypot(h.1.y - at.y) < apart) { if sum < h.0 { *h = (sum, at) } }
+                else { hits.push((sum, at)); hits.sort_by_key(|h| h.0); hits.truncate(2) }
             } }
         }
-        best.1
+        hits.sort_by_key(|h| h.0);
+        hits.into_iter().map(|h| h.1).collect()
     }
+}
+
+/// The thing the model pointed at has moved. Finds where it went, if it still looks the same and nothing nearby looks like it.
+pub fn follow(basis: &Frame, now: &Frame, p: Pt, scale: f64) -> Option<Pt> {
+    if (basis.w, basis.h) != (now.w, now.h) { return None }
+    let reach = (400.0 * scale) as usize;
+    let cut = |c: f64, half: usize, max: usize| { let a = (c as usize).saturating_sub(half); (a, (c as usize + half).min(max)) };
+    // Start small. Grow until the patch holds something recognisable instead of plain colour.
+    for half in [24.0, 40.0, 64.0].map(|h: f64| (h * scale) as usize) {
+        let ((x0, x1), (y0, y1)) = (cut(p.x, half, basis.w), cut(p.y, half, basis.h));
+        let Some(pat) = Pattern::new(basis, Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) else { continue };
+        let ((ax, bx), (ay, by)) = (cut(p.x, reach, now.w), cut(p.y, reach, now.h));
+        let Some(q) = pat.find_only(now, Rect { x: ax, y: ay, w: bx - ax, h: by - ay }) else { continue };
+        // The point need not be the middle of the patch, when the patch was cut off by a screen edge.
+        let q = Pt { x: q.x + p.x - (x0 + x1) as f64 / 2.0, y: q.y + p.y - (y0 + y1) as f64 / 2.0 };
+        // A large patch can match on its surroundings alone, so the spot itself must match too.
+        return settle(basis, p, now, q, (16.0 * scale) as isize, pat.k as isize + 2);
+    }
+    None
+}
+
+/// Lines up the small square around `p` in the old frame with the new one near `q`, pixel by pixel. None if it looks different.
+fn settle(a: &Frame, p: Pt, b: &Frame, q: Pt, half: isize, slack: isize) -> Option<Pt> {
+    let (px, py, qx, qy) = (p.x as isize, p.y as isize, q.x as isize, q.y as isize);
+    let mut best = (u32::MAX, 0, 0);
+    for oy in -slack..=slack { for ox in -slack..=slack {
+        let (mut n, mut d) = (0u32, 0u32);
+        for y in (-half..half).step_by(2) { for x in (-half..half).step_by(2) {
+            let (ax, ay, bx, by) = (px + x, py + y, qx + ox + x, qy + oy + y);
+            if ax < 0 || ay < 0 || bx < 0 || by < 0 || ax >= a.w as isize || bx >= b.w as isize || ay >= a.h as isize || by >= b.h as isize { continue }
+            n += 1; d += differs(a.at(ax as usize, ay as usize), b.at(bx as usize, by as usize), 20) as u32;
+        } }
+        if n == 0 { continue }
+        // Among equally good fits, the nearest one wins.
+        let score = d * 10000 / n + (ox.abs() + oy.abs()) as u32;
+        if score < best.0 { best = (score, ox, oy) }
+    } }
+    (best.0 <= 1500).then(|| Pt { x: q.x + best.1 as f64, y: q.y + best.2 as f64 })
 }

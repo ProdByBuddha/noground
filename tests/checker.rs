@@ -47,7 +47,7 @@ fn events(w: &World) -> Vec<(String, E, World)> {
 
 fn apply(mut w: World, e: E) -> Result<World, String> {
     match e { E::UserInput if w.s.mode != Mode::Idle && w.s.mode != Mode::Stop => w.held = true, E::Resume | E::Task(_) | E::Steer(_) => w.held = false, E::Stop => { w.halted = true; w.held = false } _ => {} }
-    if matches!(e, E::Task(_)) { w.halted = false }
+    if matches!(e, E::Task(_) | E::Steer(_)) { w.halted = false } // either way the user gave a new instruction
     let (before, armed) = (w.s.epoch, w.s.armed);
     let ended = if let E::End(i, _) = &e { Some(*i) } else { None };
     let out = w.s.step(e, w.now);

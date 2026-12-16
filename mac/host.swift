@@ -78,7 +78,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputD
 // Sees the user's own mouse and keyboard. Escape twice stops everything; anything else hands control back to the user.
 final class Watcher {
     static let me = Watcher()
-    var tap: CFMachPort?, lastEsc = 0.0, moved = 0.0, movedAt = 0.0, talking = false
+    var tap: CFMachPort?, lastEsc = 0.0, moved = 0.0, movedAt = 0.0, talking = false, lastTalk = 0.0
     var confirm: Int? // set while a yes/no box is open; Enter and Escape then answer it
     func start() {
         let kinds: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .keyDown, .flagsChanged]
@@ -94,7 +94,12 @@ final class Watcher {
         if e.getIntegerValueField(.eventSourceUserData) == kTag { return false }
         let now = ProcessInfo.processInfo.systemUptime, key = e.getIntegerValueField(.keyboardEventKeycode), f = e.flags
         if t == .flagsChanged { // hold right Option to talk
-            if key == 61 { let on = f.contains(.maskAlternate); if on != talking { talking = on; DispatchQueue.main.async { on ? Voice.me.begin() : Voice.me.end() } } }
+            if key == 61 { let on = f.contains(.maskAlternate); if on != talking {
+                talking = on
+                if on, now - lastTalk < 0.35 { DispatchQueue.main.async { Voice.me.toggleFree() } } // two quick taps
+                else { DispatchQueue.main.async { on ? Voice.me.begin() : Voice.me.end() } }
+                if on { lastTalk = now }
+            } }
             return false
         }
         if t == .keyDown {
@@ -200,33 +205,76 @@ final class Overlay: NSObject, NSTextFieldDelegate {
     @objc func entered(_ f: NSTextField) { let s = f.stringValue; input?.close(); input = nil; typing = false; Voice.command(s) }
 }
 
-// Push to talk. Speech is recognized on this Mac; if that is not possible it stays off.
+// Push to talk, or hands-free. Speech is recognized on this Mac; if that is not possible it stays off.
 final class Voice {
     static let me = Voice()
     let engine = AVAudioEngine(), rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-    var req: SFSpeechAudioBufferRecognitionRequest?, task: SFSpeechRecognitionTask?, heard = ""
+    var req: SFSpeechAudioBufferRecognitionRequest?, task: SFSpeechRecognitionTask?, heard = "", changed = 0.0, free = false, running = false, round = 0, timer: Timer?, used = "" // `used`: the part of `heard` already acted on
+    let pause = 0.8 // seconds without a new word that count as "finished talking"
+    var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    /// "stop", "please stop", "stop it": up to three words, one of them stop. Longer sentences are instructions ("stop at the second one").
+    static func isStop(_ s: String) -> Bool { let w = s.lowercased().split { !$0.isLetter }; return w.count <= 3 && w.contains("stop") }
     static func command(_ raw: String) {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines); if s.isEmpty { return }
         let k = s.lowercased().trimmingCharacters(in: .punctuationCharacters)
-        if k == "stop" { return Host.me.onUser(1) }
+        fputs("heard: \(s)\n", stderr)
+        if isStop(k) { return Host.me.onUser(1) }
         if let id = Watcher.me.confirm {
-            if ["yes", "do it", "send it", "go ahead", "yeah"].contains(k) { Overlay.me.closeBox(); return Host.me.say("yes \(id)") }
-            if ["no", "cancel", "don't"].contains(k) { Overlay.me.closeBox(); return Host.me.say("no \(id)") }
+            if ["yes", "do it", "send it", "go ahead", "yeah", "yep"].contains(k) { Overlay.me.closeBox(); return Host.me.say("yes \(id)") }
+            if ["no", "cancel", "don't", "nope"].contains(k) { Overlay.me.closeBox(); return Host.me.say("no \(id)") }
         }
-        if ["go on", "continue", "resume"].contains(k) { return Host.me.say("resume") }
-        Overlay.me.show(["caption": "“\(s)”"]); Host.me.say("steer \(s)")
+        if ["go on", "continue", "resume", "keep going"].contains(k) { return Host.me.say("resume") }
+        Overlay.me.show(["caption": "\u{201C}\(s)\u{201D}"]); Host.me.say("steer \(s.replacingOccurrences(of: "\n", with: " "))")
     }
-    func begin() {
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized, let rec, rec.supportsOnDeviceRecognition else { SFSpeechRecognizer.requestAuthorization { _ in }; return }
-        let r = SFSpeechAudioBufferRecognitionRequest(); r.requiresOnDeviceRecognition = true; r.shouldReportPartialResults = true; req = r; heard = ""
-        let n = engine.inputNode; n.installTap(onBus: 0, bufferSize: 1024, format: n.outputFormat(forBus: 0)) { b, _ in r.append(b) }
-        task = rec.recognitionTask(with: r) { res, err in
-            if let res { self.heard = res.bestTranscription.formattedString; if res.isFinal { self.finish() } } else if err != nil { self.finish() }
+    /// Asks once for the two permissions, then runs `go` on the main thread if both were given.
+    func allowed(_ go: @escaping () -> Void) {
+        SFSpeechRecognizer.requestAuthorization { a in
+            guard a == .authorized, self.rec?.supportsOnDeviceRecognition == true else { fputs("voice is off: allow Speech Recognition for noground in System Settings\n", stderr); DispatchQueue.main.async { Overlay.me.show(["caption": "Voice is off. Allow Speech Recognition for noground."]) }; return }
+            if ProcessInfo.processInfo.environment["NOGROUND_VOICE_FILE"] != nil { return DispatchQueue.main.async(execute: go) }
+            AVCaptureDevice.requestAccess(for: .audio) { ok in if ok { DispatchQueue.main.async(execute: go) } else { fputs("voice is off: allow the microphone for noground in System Settings\n", stderr) } }
         }
-        engine.prepare(); try? engine.start(); Overlay.me.show(["caption": "Listening"])
     }
-    func end() { guard req != nil else { return }; engine.inputNode.removeTap(onBus: 0); engine.stop(); req?.endAudio(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { self.finish() } }
-    func finish() { guard req != nil else { return }; req = nil; task?.cancel(); task = nil; let h = heard; DispatchQueue.main.async { Voice.command(h) } }
+    func begin() { allowed { self.listen() } }
+    func toggleFree() { if free { free = false; stop(); Overlay.me.show(["caption": "Hands-free off"]) } else { free = true; allowed { self.listen() } } }
+
+    private func listen() {
+        guard !running else { return }
+        running = true; newRound()
+        if let path = ProcessInfo.processInfo.environment["NOGROUND_VOICE_FILE"], let f = try? AVAudioFile(forReading: URL(fileURLWithPath: path)) { // tests: a recording stands in for the microphone, at real speed
+            Thread.detachNewThread { while let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 2048), (try? f.read(into: b)) != nil, b.frameLength > 0 { self.req?.append(b); usleep(UInt32(Double(b.frameLength) / f.processingFormat.sampleRate * 1e6)) } }
+        } else {
+            let n = engine.inputNode; n.installTap(onBus: 0, bufferSize: 1024, format: n.outputFormat(forBus: 0)) { b, _ in self.req?.append(b) }
+            engine.prepare(); do { try engine.start() } catch { fputs("microphone failed: \(error)\n", stderr); running = false; return }
+        }
+        Overlay.me.show(["caption": free ? "Listening. Just talk." : "Listening"])
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in if self.free, !self.fresh.isEmpty, self.now - self.changed > self.pause { self.commit() } }
+    }
+    private func newRound() {
+        round += 1; heard = ""; used = ""; changed = now; task?.cancel()
+        let r = SFSpeechAudioBufferRecognitionRequest(); r.requiresOnDeviceRecognition = true; r.shouldReportPartialResults = true
+        r.contextualStrings = ["noground", "go on", "send it", "stop"]; req = r
+        let mine = round
+        task = rec?.recognitionTask(with: r) { res, err in DispatchQueue.main.async {
+            guard mine == self.round else { return }
+            if let t = res?.bestTranscription.formattedString, t != self.heard, !t.isEmpty {
+                self.heard = t; self.changed = self.now
+                if Voice.isStop(self.fresh) { fputs("heard: \(self.fresh)\n", stderr); self.used = t; Host.me.onUser(1) } // no need to wait for a pause
+            }
+            if err != nil || res?.isFinal == true, self.running, self.free { if !self.fresh.isEmpty { Voice.command(self.fresh) }; self.newRound() } // it ends by itself now and then; start again
+        } }
+    }
+    /// What was said since the last instruction. The recognizer keeps one growing text, which it sometimes starts over after a silence.
+    private var fresh: String {
+        let a = heard.split(separator: " "), b = used.split(separator: " ")
+        let same = zip(a, b).filter { $0.lowercased() == $1.lowercased() }.count
+        let kept = !b.isEmpty && a.count >= b.count && same * 2 >= b.count // a few corrected words still count as the same text
+        return (kept ? a.dropFirst(b.count) : a[...]).joined(separator: " ")
+    }
+    private func commit() { let h = fresh; used = heard; Voice.command(h); if heard.count > 1500 { newRound() } }
+    private func stop() { guard running else { return }; running = false; timer?.invalidate(); engine.inputNode.removeTap(onBus: 0); engine.stop(); round += 1; req?.endAudio(); req = nil; task?.cancel(); task = nil }
+    /// The talk key was released: give the recognizer a moment to finish the last word.
+    func end() { guard running, !free else { return }; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { let h = self.fresh; self.stop(); Voice.command(h) } }
 }
 
 // ---- Functions Rust calls ----
@@ -289,6 +337,7 @@ func labels(_ e: AXUIElement) -> [String] { [kAXTitleAttribute, kAXDescriptionAt
     DispatchQueue.main.async { Overlay.me.show(d) }
 }
 
+@_cdecl("ng_hands_free") public func ng_hands_free() { DispatchQueue.main.async { if !Voice.me.free { Voice.me.toggleFree() } } }
 // For tests only: an event without our tag, exactly as if the user had made it. 0 = move the mouse, 1 = Enter, 2 = Escape twice, 3 = Escape once.
 @_cdecl("ng_fake_user") public func ng_fake_user(_ k: Int32) {
     func key(_ c: CGKeyCode) { for d in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: d)?.post(tap: .cghidEventTap); usleep(20000) } }

@@ -9,6 +9,8 @@ noground run [options] \"what to do\"
   --tier NAME       Codex service tier, for example priority
   --url URL         address of a local model, for example http://127.0.0.1:8080/v1
   --apps A,B        only these apps may be used without asking
+  --listen          keep running and take instructions by voice, hands-free (Mac) or typed (Linux)
+  --no-video        do not show the model recent motion
   --strict          ask before anything that cannot be identified
   --max-turns N     stop after this many looks at the screen (default 200)
   --hold MS         how long a click or key is held (default 6)
@@ -17,14 +19,15 @@ noground run [options] \"what to do\"
   --script FILE     replay canned replies instead of using a model (blank line between replies)
 
 While it runs: move the mouse to take over, say or type \"go on\" to hand back,
-Escape twice to stop, hold right Option to talk, Ctrl+Option+Space to type.";
+Escape twice to stop. On a Mac, hold right Option to talk, tap it twice for hands-free,
+or press Ctrl+Option+Space to type.";
 
 fn main() {
     let mut a = std::env::args().skip(1).filter(|x| !x.starts_with("-psn"));
     if a.next().as_deref() != Some("run") { println!("{HELP}"); return }
     let (mut task, mut f) = (String::new(), std::collections::HashMap::new());
     while let Some(x) = a.next() {
-        match x.strip_prefix("--") { Some("strict") => { f.insert("strict".to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
+        match x.strip_prefix("--") { Some(k @ ("strict" | "no-video" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
     }
     let g = |k: &str, d: &str| f.get(k).cloned().unwrap_or(d.into());
     let kind = if let Some(p) = f.get("script") { Kind::Script(std::fs::read_to_string(p).expect("script file").split("\n\n").map(|s| format!("{}\n", s.trim_end())).collect()) } else { match g("backend", "claude").as_str() {
@@ -34,22 +37,25 @@ fn main() {
         o => { eprintln!("unknown backend {o}"); std::process::exit(2) }
     } };
     let opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), stateless: matches!(kind, Kind::Local { .. }), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict") },
-        max_turns: g("max-turns", "200").parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: true };
+        max_turns: g("max-turns", if f.contains_key("listen") { "2000" } else { "200" }).parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), video: !f.contains_key("no-video"), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: !f.contains_key("listen") };
     let (hub, rx) = Hub::new();
     let rec = f.get("record").cloned();
     on_interrupt(hub.tx.clone());
-    run(hub, rx, opts, task, rec);
+    let listen = f.contains_key("listen");
+    if task.is_empty() && !listen { eprintln!("say what to do, or use --listen and speak"); std::process::exit(2) }
+    run(hub, rx, opts, task, rec, listen);
 }
 
 #[cfg(target_os = "macos")]
-fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, rec: Option<String>) {
+fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, rec: Option<String>, hands_free: bool) {
     use noground::mac::Mac;
     let os = Mac::start(hub.clone(), rec.as_deref());
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
         while hub.latest().is_none() { if t.elapsed().as_secs() > 10 { eprintln!("no picture of the screen; check the Screen Recording permission"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(20)) }
         hub.send(Event::Prepare);
-        hub.send(Event::Task(task));
+        if !task.is_empty() { hub.send(Event::Task(task)) }
+        if hands_free { Mac::hands_free() }
         if let Ok(p) = std::env::var("NOGROUND_PRETEND_USER") { Mac::pretend_user(p) }
         let s = Engine::new(hub, rx, os, opts).run();
         println!("{s:#?}");
@@ -59,12 +65,12 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
     Mac::main_loop();
 }
 #[cfg(target_os = "linux")]
-fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, show: Option<String>) {
+fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, task: String, show: Option<String>, _: bool) {
     let os = noground::x11::X11::start(hub.clone(), show.as_deref()).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(3) });
     let t = std::time::Instant::now();
     while hub.latest().is_none() { if t.elapsed().as_secs() > 5 { eprintln!("no picture of the screen"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(10)) }
     hub.send(Event::Prepare);
-    hub.send(Event::Task(task));
+    if !task.is_empty() { hub.send(Event::Task(task)) }
     // Lines typed into the terminal steer the model while it works.
     let h = hub.clone();
     std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop(), "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });

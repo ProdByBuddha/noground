@@ -116,6 +116,7 @@ impl State {
                 (self.mode, self.next, self.ended, self.got, self.ran) = (Mode::Run, Next::Now, true, 0, 0);
                 out.push(Effect::Halt(false));
             }
+            Steer(t) if matches!(self.mode, Mode::Idle | Mode::Stop) => self.on(Task(t), now, out),
             Steer(t) => if matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_) | Mode::Takeover) {
                 self.memory.standing.push(t.clone());
                 self.cancel(Some(format!("USER: {t}")), now, out);
