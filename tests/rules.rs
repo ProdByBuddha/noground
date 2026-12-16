@@ -21,8 +21,9 @@ fn one(s: &str) -> Line { Parser::default().feed(format!("{s}\n").as_bytes()).re
     }
 }
 #[test] fn a_rule_cannot_hold_anything_but_input() {
-    for s in ["when 100100120200 t hi", "when 100100120200 done", "when 100100120200 when 100100120200 k a", "when 100100120200", "when 100100120200 ", "when 120100100200 k a", "when 100200120100 k a", "once 100100120200 c Send", "when 100100 k a", "k space~0", "k space~3001", "k space~", "k ~5"] { assert!(matches!(one(s), Line::Bad(_)), "{s}") }
+    for s in ["when 100100120200 t hi", "when 100100120200 done", "when 100100120200 when 100100120200 k a", "when 100100120200", "when 100100120200 ", "when 100100100200 k a", "when 100200120200 k a", "once 100100120200 c Send", "when 100100 k a", "k space~0", "k space~3001", "k space~", "k ~5"] { assert!(matches!(one(s), Line::Bad(_)), "{s}") }
 }
+#[test] fn any_two_opposite_corners_make_the_same_box() { for s in ["when 120100100200 k a", "when 100200120100 k a", "when 120200100100 k a"] { let Line::Act(a) = one(s) else { panic!("{s}") }; assert_eq!(a.encode(), "when 100100120200 k a") } }
 #[test] fn the_points_of_a_rule_are_all_checked() {
     let Line::Act(a) = one("when 100100120200 300301") else { panic!() };
     assert_eq!(a.points().last(), Some(&P { x: 300, y: 301 })); assert!(!a.yields() && !a.is_input()); assert!(matches!(a, Action::When { once: false, .. }));
@@ -77,4 +78,17 @@ proptest! {
         for k in 0..=(x + 50) / speed { let v: Vec<_> = things.iter().map(|a| (a.0 - k * speed, a.1, a.2, a.3, a.4)).collect(); if t.step(&scene(255, &v)) { n += 1 } }
         prop_assert_eq!(n, sizes.len());
     }
+}
+/// Seen live: after a click that did nothing, a plain `w` waited 15 seconds for a change that never came.
+#[test] fn an_action_that_does_nothing_is_noticed_soon() {
+    use noground::sched::*;
+    let mut s = State::new(Cfg::default()); let mut sends = vec![];
+    let mut go = |s: &mut State, e: Event, t: Ms| { for f in s.step(e, t) { if let Effect::Send { .. } = f { sends.push(t) } } };
+    go(&mut s, Event::Task("x".into()), 0); go(&mut s, Event::Warm(0), 10);
+    go(&mut s, Event::Delta(0, b"100100\nw\n".to_vec()), 500); go(&mut s, Event::Checked { act: 1, fresh: true, verdict: Verdict::Allow }, 501); go(&mut s, Event::Done(1), 510); go(&mut s, Event::End(0, false), 520);
+    for t in (530..4000).step_by(10) { go(&mut s, Event::Tick, t) }
+    assert_eq!(sends.len(), 2, "{sends:?}"); assert!((1700..1800).contains(&sends[1]), "{sends:?}");
+}
+#[test] fn other_names_for_keys_are_understood() {
+    for (a, b) in [("k escape", "k esc"), ("k return", "k enter"), ("k control+pageup", "k ctrl+pgup"), ("k option+command+del", "k cmd+alt+delete")] { let Line::Act(x) = one(a) else { panic!("{a}") }; assert_eq!(x.encode(), b) }
 }

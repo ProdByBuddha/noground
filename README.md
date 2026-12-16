@@ -55,9 +55,10 @@ To start by voice instead of a typed task, run it with `--listen` and just talk.
 | MODEL | a new look before every action | 96 landed clicks a minute on a jumping target, 78 on a drifting one |
 | BATCH | many actions from one look | 60 clicks in 0.84 s |
 | REFLEX | the model boxes something and says "click this wherever it appears"; local code does it | 1,156 to 1,728 landed clicks a minute |
-| RULES | Claude writes "when something enters this area, press this key"; local code does it and Claude keeps adjusting it | the Chrome dinosaur game: best scores 655 to over 1,035 in four runs, against 47 before |
+| RULES | Claude writes "when something enters this area, press this key"; local code does it and Claude keeps adjusting it | the Chrome dinosaur game: median best score 855 over 13 runs (238 to 1,101), against 47 before |
 
 More things that help:
+- **Noticing trouble.** If a large pop-up appears while Claude is typing, the rest of its lines stop. With a pop-up that takes the keyboard, at most 1 of 12 words ended up in it, against 5 to 8 before. If an action changed nothing, Claude is told within about a second. And it has to see the result before it can say it is done.
 - **Rules.** `when 156248268268 k space~180` presses space for 180 ms whenever something enters that box. `once` does it one time, which is useful for waiting: a button that worked for only one second was clicked 24, 95 and 272 ms after it appeared. Claude gets a new look at least every 15 seconds to change or stop its rules, and every click a rule makes goes through the same safety checks.
 - **Only what changed.** If little changed, Claude gets a picture a third of the size, sharp where the change is. If nothing changed, it gets no picture at all. On a jumping target that cut the cost per click from 952 to 616 tokens.
 - **A sense of time.** Every look carries the clock, and Claude can write `at 35` or `p 1000` to act on an exact second. It drew a clock and ticked the second hand 45 times from one look.
@@ -72,7 +73,7 @@ Why it is cheap: nothing is sent while the screen is still, an action costs abou
 
 ## What is checked, and what is not
 
-A checker runs the real scheduler through every order of events up to seven steps deep (38 million steps) and confirms, among other things, that nothing runs after you take over or stop, that no action runs on a screen that changed under it, and that a paused action runs only after your yes. It also confirms that nothing is clicked while you are still talking. Rules can only do what Claude wrote, stop the moment you take over, and never run for more than a minute without a new look. Eighteen bugs planted on purpose are all caught.
+A checker runs the real scheduler through every order of events up to seven steps deep (54 million steps) and confirms, among other things, that nothing runs after you take over or stop, that no action runs on a screen that changed under it, and that a paused action runs only after your yes. It also confirms that nothing is clicked while you are still talking. Rules can only do what Claude wrote, stop the moment you take over, and never run for more than a minute without a new look. It also confirms that Claude stops when something unexpected appears, is told when an interrupted action may have gone through, and does not finish before seeing the result. Twenty-one bugs planted on purpose are all caught.
 
 That does not cover everything:
 - The pause before risky buttons depends on their words. On a Mac, noground asks the app for the button's name and, if there is none, reads it off the screen. A button with only an icon has no words. Use `--strict` to be asked about those too.

@@ -13,7 +13,7 @@ M = [
  ('takeover does not cancel', 'self.cancel(Some("the user took the mouse or keyboard, then handed it back".into()), now, out);', ''),
  ('stop does not stick', 'self.mode = Mode::Stop;', ''),
  ('reflex survives a cancel', 'if self.armed.take().is_some() { out.push(Effect::Disarm) }\n        if self.drop', 'if self.drop'),
- ('forgets an injection in flight', 'if !matches!(self.exec, Some((_, Phase::Injecting))) { self.exec = None }', 'self.exec = None;'),
+ ('forgets an injection in flight', '            _ => self.exec = None,\n        }\n        self.ended', '            _ => {}\n        }\n        self.exec = None;\n        self.ended'),
  ('queue survives a cancel', 'self.queue.clear();\n        self.parser', 'self.parser'),
  ('looks while acting', 'if !self.ended || self.exec.is_some() ||', 'if !self.ended ||'),
  ('sends to a draining session', 'if self.slots[a].st != St::Ready { return }', 'if !matches!(self.slots[a].st, St::Ready | St::Drain) { return }'),
@@ -25,6 +25,9 @@ M = [
  ('a switched-off rule still fires', 'if self.mode == Mode::Run && epoch == self.epoch && !self.held && self.exec.is_none() && self.queue.is_empty() {\n                if let Some(r) = self.rules.iter_mut().find(|r| r.id == rule) {\n                    r.fired += 1;\n                    let action = r.act.clone();', 'if self.exec.is_none() {\n                { let action = self.rules.first().map_or(Action::Click(crate::grammar::P { x: 1, y: 1 }, 1), |r| r.act.clone());'),
  ('a one-time rule fires again', 'self.rules.remove(i);\n                    self.pending.push(format!("rule done', 'self.pending.push(format!("rule done'),
  ('rules run on with nobody looking', 'if now.saturating_sub(self.sent_at) > RULE_MAX && self.drop_rules(out)', 'if false'),
+ ('keeps typing into a pop-up', 'if lines { self.cancel(', 'if false { self.cancel('),
+ ('believes done without looking', 'Action::Done(_) if self.acted && self.doubted < 2 =>', 'Action::Done(_) if false =>'),
+ ('an action that ran is reported as not run', 'self.pending.push(format!("\\"{s}\\" had already started', 'drop(format!("\\"{s}\\" had already started'),
 ]
 missed = []
 env = dict(os.environ, NG_DEPTH=os.environ.get('NG_DEPTH', '6'), CARGO_TARGET_DIR=str(root/'target/mut-build'))

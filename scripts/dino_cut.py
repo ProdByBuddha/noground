@@ -2,8 +2,8 @@
 Cut times are for the recording of December 16, 2026; change S for a new take."""
 import json, subprocess, sys, pathlib, io, numpy as np, cv2
 from PIL import Image, ImageDraw, ImageFont
-root = pathlib.Path(__file__).parent.parent; d, out = pathlib.Path(sys.argv[1]), sys.argv[2]; music = sys.argv[3] if len(sys.argv) > 3 else None
-W, H, FPS = 1920, 1080, 60; O, PAPER, INK, DIM = (255, 77, 0), (244, 241, 234), (11, 11, 14), (168, 164, 156)
+root = pathlib.Path(__file__).parent.parent; TALL = '--tall' in sys.argv; argv = [a for a in sys.argv if a != '--tall']; d, out = pathlib.Path(argv[1]), argv[2]; music = argv[3] if len(argv) > 3 else None
+W, H, FPS = (1080, 1920, 60) if TALL else (1920, 1080, 60); O, PAPER, INK, DIM = (255, 77, 0), (244, 241, 234), (11, 11, 14), (168, 164, 156)
 F = lambda s: ImageFont.truetype(str(root/'media/Poppins-SemiBold.ttf'), s); M = lambda s: ImageFont.truetype('/System/Library/Fonts/Menlo.ttc', s)
 S = [(8.0, 10.5, 'Claude plays the Chrome dinosaur game.', 'Game 1: it crashes at 47.'),
      (13.7, 20.0, 'So it writes a rule.', 'When something enters this box, jump.'),
@@ -26,16 +26,28 @@ for r in rules:
     else: sets.append((t, [r['e']]))
 fired = [(V(o['t']), o['v']['does']) for o in ov if 'fired' in o['v']]
 logo = Image.open(io.BytesIO(subprocess.run(['rsvg-convert', '-w', '250', str(root/'media/logo/noground-logo.svg')], capture_output=True, check=True).stdout)).convert('RGBA')
-Y0, CH = 180, 460; K = W/1600; GY = 285; GH = round(CH*K)
+# The vertical cut shows the left part of the game large, with the score enlarged above it.
+Y0, CH, CW = (300, 300, 860) if TALL else (180, 460, 1600); K = W/CW; GY = 760 if TALL else 285; GH = round(CH*K); X0 = 60 if TALL else 80
+SX, SY, SW, SH = 1040, 235, 540, 64
 enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', str(FPS), '-i', '-', '-c:v', 'libx264', '-crf', '16', '-preset', 'medium', '-pix_fmt', 'yuv420p', '/tmp/dino-silent.mp4'], stdin=subprocess.PIPE)
+def wrap(q, head, sub):
+    y = 250
+    for t, f, c, h in ((head, F(72), PAPER, 88), (sub, F(42), DIM, 56)):
+        line = ''
+        for w in t.split() + [None]:
+            if w is None or q.textlength((line + ' ' + w).strip(), f) > W - 120: q.text((X0, y), line, c, f); y += h; line = w or ''
+            else: line = (line + ' ' + w).strip()
+        y += 14
 def words(does): k = does.split()[1].split('~')[0]; return {'space': 'jump', 'down': 'duck'}[k]
 n = 0
 for a, b, head, sub in S:
-    dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', str(d/'video.mkv'), '-vf', f'setpts=PTS-STARTPTS,trim=start={a}:end={b},setpts=PTS-STARTPTS,fps={FPS},crop=1600:{CH}:0:{Y0},scale={W}:{GH}:flags=neighbor', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE)
+    dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', str(d/'video.mkv'), '-filter_complex' if TALL else '-vf', f'setpts=PTS-STARTPTS,trim=start={a}:end={b},setpts=PTS-STARTPTS,fps={FPS},crop=1600:700:0:200,split[a][b];[a]crop={CW}:{CH}:0:{Y0-200},scale={W}:{GH}:flags=neighbor[g];[b]crop={SW}:{SH}:{SX}:{SY-200},scale={W}:128:flags=neighbor[s];[g][s]vstack' if TALL else f'setpts=PTS-STARTPTS,trim=start={a}:end={b},setpts=PTS-STARTPTS,fps={FPS},crop=1600:{CH}:0:{Y0},scale={W}:{GH}:flags=neighbor', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE)
     i = 0
-    while len(raw := dec.stdout.read(W*GH*3)) == W*GH*3:
-        t = a + i/FPS; im = Image.new('RGB', (W, H), INK); g = Image.frombytes('RGB', (W, GH), raw); im.paste(g, (0, GY)); q = ImageDraw.Draw(im)
-        q.text((80, 70), head, PAPER, F(64)); q.text((80, 168), sub, DIM, F(38))
+    FH = GH + (128 if TALL else 0)
+    while len(raw := dec.stdout.read(W*FH*3)) == W*FH*3:
+        t = a + i/FPS; im = Image.new('RGB', (W, H), INK); g = Image.frombytes('RGB', (W, FH), raw); im.paste(g.crop((0, 0, W, GH)), (0, GY)); q = ImageDraw.Draw(im)
+        if TALL: im.paste(g.crop((0, GH, W, FH)), (0, GY - 128))
+        (wrap(q, head, sub) if TALL else (q.text((80, 70), head, PAPER, F(64)), q.text((80, 168), sub, DIM, F(38))))
         on = next((s for s in reversed(sets) if s[0] <= t), None)
         if on:
             new = min(1, max(0, (t - on[0])/0.25)); y = GY + GH + 38
@@ -44,14 +56,15 @@ for a, b, head, sub in S:
                 R = [x*K, GY + (yy - Y0)*K, (x + w)*K, GY + (yy + h - Y0)*K]
                 if hot: g2 = Image.new('RGBA', im.size, (0, 0, 0, 0)); ImageDraw.Draw(g2).rectangle(R, fill=O + (110,)); im.paste(g2, (0, 0), g2); q = ImageDraw.Draw(im)
                 q.rectangle(R, outline=O, width=6 if hot else 4); q.text((R[0], R[1] - 42), words(r['does']), O, F(30))
-                q.text((80, y), next(l for l in r['line'].split('\n')) if 'line' in r else r['does'], O if hot else PAPER, M(34)); y += 54
-        else: q.text((80, GY + GH + 38), 'no rules yet', DIM, M(34))
-        im.paste(logo, (W - 250 - 80, H - 120), logo); q.text((80, H - 74), 'Real time, cut for length. Boxes drawn in editing, exactly where Claude put them.', DIM, F(25))
+                q.text((X0, y), next(l for l in r['line'].split('\n')) if 'line' in r else r['does'], O if hot else PAPER, M(34)); y += 54
+        else: q.text((X0, GY + GH + 38), 'no rules yet', DIM, M(34))
+        im.paste(logo, ((W - 250)//2, 120) if TALL else (W - 250 - 80, H - 120), logo)
+        for k, t in enumerate(['Real time, cut for length.', 'Boxes drawn in editing, exactly where Claude put them.'] if TALL else ['Real time, cut for length. Boxes drawn in editing, exactly where Claude put them.']): q.text((X0, (1530 + 42*k) if TALL else H - 74), t, DIM, F(30 if TALL else 25))
         enc.stdin.write(np.asarray(im).tobytes()); i += 1; n += 1
     dec.wait()
 end = Image.new('RGB', (W, H), INK); q = ImageDraw.Draw(end)
-big = Image.open(io.BytesIO(subprocess.run(['rsvg-convert', '-w', '900', str(root/'media/logo/noground-logo.svg')], capture_output=True, check=True).stdout)).convert('RGBA'); end.paste(big, ((W - 900)//2, 340), big)
-q.text((W/2, 690), 'Free and open source, for Mac and Linux', PAPER, F(48), anchor='mm'); q.text((W/2, 770), 'tcmartin.github.io/noground', O, F(40), anchor='mm')
+big = Image.open(io.BytesIO(subprocess.run(['rsvg-convert', '-w', '900', str(root/'media/logo/noground-logo.svg')], capture_output=True, check=True).stdout)).convert('RGBA'); E0 = 700 if TALL else 340; end.paste(big, ((W - 900)//2, E0), big)
+q.text((W/2, E0 + 350), 'Free and open source, for Mac and Linux', PAPER, F(48), anchor='mm'); q.text((W/2, E0 + 430), 'tcmartin.github.io/noground', O, F(40), anchor='mm')
 for _ in range(int(2.6*FPS)): enc.stdin.write(np.asarray(end).tobytes()); n += 1
 enc.stdin.close(); enc.wait(); secs = n/FPS
 snd = ['-stream_loop', '-1', '-i', music] if music else []

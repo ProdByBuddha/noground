@@ -110,6 +110,8 @@ Claude can now write rules that local code runs between looks: `when BOX ACTION`
 | 4 | 200 s | 655 |
 | version 0.2.0, without rules | 90 s | 47 |
 
+**Correction:** those four runs were lucky. Nine more with version 0.3.0, most of them 120 s long, reached 961, 649, 1,051, 238, 1,101, 428, 302, 581 and over 855. Over all 13 the best scores run from 238 to 1,101, with a median of 855. The score depends a lot on where Claude puts its first box.
+
 In run 1 Claude wrote a rule for jumping after its first crash, moved it as the game sped up, and added a second one for ducking after a bird ended its second game at 534. Earlier versions of this feature, tuned on the same game, scored 46 to 84. They showed that Claude needed to hold keys down, and that thin boxes are jumped over when the screen stutters.
 
 **Falling tiles** (`demos/tiles.html`, four keys, speeds up): 181 tiles without a mistake from one look, then three mistakes at 5.3 tiles a second when the screen stuttered. After the fixes above: 82 in the first game, then 6.0 tiles a second with no mistakes when the timer ended.
@@ -117,3 +119,20 @@ In run 1 Claude wrote a rule for jumping after its first crash, moved it as the 
 **Waiting** (`demos/wait.html`): a button that works for one second, 20 to 28 s after the start. Clicked in 3 of 3 runs, 24, 95 and 272 ms after it came on, with no early clicks.
 
 **A safety bug found on the way.** On a busy Mac, Chrome sometimes took longer than 80 ms to say what a button is called, and noground treated silence as harmless. It pressed a Send button on our test page without asking. Now it asks again with more time, then reads the words off the screen, and if it still knows nothing it asks you. Tested live seven times in a row, and with buttons that are only drawings. Fast clicking was not slowed: 37 clicks in 0.89 s.
+
+## When something goes wrong (December 16, 2026)
+
+**Pop-up while typing** (`tests/popup_live.py`, fixed replies, Linux): twelve words are typed over 3.6 s, and a pop-up takes the keyboard partway.
+
+| | pop-up after 0.9 s | pop-up after 1.7 s |
+|---|---|---|
+| 0.3.0: words typed into the pop-up | 8 | 5 to 6 |
+| 0.3.1: words typed into the pop-up | 0 to 1 | 1 |
+
+**A form full of trouble** (`demos/trouble.html`): a pop-up that takes the keyboard, a button that ignores the first click, and an error that comes late. Both versions finished 6 of 6 in alternating runs, with a median of 17.6 s for 0.3.0 and 15.6 s for the new one. Claude already recovers well by itself, so the gain here is small.
+
+**An action that ran but was reported as not run.** If a reply was cut off while an action was in progress, Claude was told it had not happened, and did it again. It was found when a box was drawn twice. Now Claude is told it may have gone through, and the checker proves that it always is.
+
+**The dinosaur game again**, five alternating runs of 120 s each: best scores of 238, 1,101, 428, 302 and 581 for 0.3.0 and 700, 476, 591, 400 and 666 for 0.3.1. The difference is within luck.
+
+**The background learning in "Knowing when to look" is weaker on real video than on made-up clips.** On meeting recordings of 13 people (AMI corpus), catching 70% of movements and gestures took about 17 needless looks per quiet minute (95% range 11 to 34). Work on a better one is under way.

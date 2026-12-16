@@ -22,6 +22,8 @@ type C = [f32; 3];
 #[derive(Default)]
 pub struct Watch {
     nx: usize, ny: usize, seen: Vec<C>, prev: Vec<C>, own: Vec<C>, noise: Vec<f32>,
+    /// Width and height of the last thing reported, in the picture's pixels.
+    pub size: (f64, f64),
     score: Vec<f32>, counted: Vec<bool>, last: Vec<f64>, beat: Vec<f64>, run: Vec<u32>, at: f64, quarter: i64,
 }
 
@@ -56,7 +58,7 @@ impl Watch {
         let x = blocks(f, nx, ny);
         let (n, an) = (nx * ny, nx * ny / 16);
         if (self.nx, self.ny) != (nx, ny) {
-            *self = Watch { nx, ny, seen: x.clone(), prev: x.clone(), own: x, noise: vec![1.0; n], score: vec![0.0; an], counted: vec![false; an], last: vec![-1e9; an], beat: vec![0.0; an], run: vec![0; an], at: now, quarter: -1 };
+            *self = Watch { nx, ny, seen: x.clone(), prev: x.clone(), own: x, noise: vec![1.0; n], size: (0.0, 0.0), score: vec![0.0; an], counted: vec![false; an], last: vec![-1e9; an], beat: vec![0.0; an], run: vec![0; an], at: now, quarter: -1 };
             return None;
         }
         let dt = (now - self.at).clamp(0.02, 1.0) as f32; self.at = now;
@@ -95,6 +97,7 @@ impl Watch {
         let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
         for i in (0..n).filter(|i| diff[*i] && hits[area(*i)]) { let (u, v) = (i % nx, i / nx); x0 = x0.min(u); x1 = x1.max(u + 1); y0 = y0.min(v); y1 = y1.max(v + 1) }
         self.run.fill(0); self.seen = self.prev.clone();
+        self.size = ((x1 - x0) as f64 * f.w as f64 / nx as f64, (y1 - y0) as f64 * f.h as f64 / ny as f64);
         Some(Pt { x: (x0 + x1) as f64 / 2.0 * f.w as f64 / nx as f64, y: (y0 + y1) as f64 / 2.0 * f.h as f64 / ny as f64 })
     }
 }

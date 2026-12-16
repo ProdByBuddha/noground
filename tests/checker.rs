@@ -4,9 +4,9 @@ use std::collections::{HashSet, VecDeque};
 
 /// What the outside world knows. It only produces events that could really happen, plus late ones for dead actions.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, talking: bool, warm: [bool; 2], last: u32, rules: Vec<(u32, bool, Action)>, spent: Vec<u32>, looked: Ms }
+struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, talking: bool, warm: [bool; 2], last: u32, rules: Vec<(u32, bool, Action)>, spent: Vec<u32>, looked: Ms, blind: bool, guesses: u8, loose: bool, task: u32 }
 
-const REPLIES: &[&[u8]] = &[b"100100\n200200\n", b"r300300\n100100", b"free\n100100\n", b"hit 100100200200 2 5\n", b"w\n100100\n", b"nope\n100100\n", b"ask ok\n", b"done\n", b"I will click it.\n100100\n", b"when 100100200200 k a\nonce 100100200200 300300\n", b"off\n"];
+const REPLIES: &[&[u8]] = &[b"100100\n200200\n", b"r300300\n100100", b"free\n100100\n", b"hit 100100200200 2 5\n", b"w\n100100\n", b"nope\n100100\n", b"ask ok\n", b"done\n", b"I will click it.\n100100\n", b"when 100100200200 k a\nonce 100100200200 300300\n", b"off\n", b"100100\ndone\n"];
 const GATED: P = P { x: 300, y: 300 };
 
 fn events(w: &World) -> Vec<(String, E, World)> {
@@ -22,6 +22,7 @@ fn events(w: &World) -> Vec<(String, E, World)> {
     add("task".into(), E::Task("t".into()), &|_| {});
     add("changed".into(), E::Changed, &|_| {});
     add("news".into(), E::News, &|_| {});
+    for late in [true, false] { add(format!("surprise {late}"), E::Surprise { late }, &|_| {}) }
     for dt in [300, 21000] { add(format!("tick{dt}"), E::Tick, &move |w| w.now += dt) }
     for i in 0..2 {
         if w.warm[i] { add(format!("warm{i}"), E::Warm(i), &move |w| w.warm[i] = false) }
@@ -56,10 +57,17 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
     if matches!(e, E::Task(_) | E::Steer(_) | E::Draft(_)) { w.halted = false } // either way the user gave a new instruction
     match e { E::Draft(_) => w.talking = true, E::Commit | E::Task(_) | E::Steer(_) | E::Stop => w.talking = false, E::UserInput if matches!(w.s.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) => w.talking = false, _ => {} }
     let (before, armed) = (w.s.epoch, w.s.armed);
+    if matches!(e, E::Task(_)) || matches!(e, E::Steer(_) | E::Draft(_)) && matches!(w.s.mode, Mode::Idle | Mode::Stop) { (w.blind, w.guesses) = (false, 0) }
+    if let (E::Done(id), Some((a, Phase::Injecting))) = (&e, &w.s.exec) { if a.id == *id && a.epoch != w.s.epoch && a.epoch >= w.task && a.rule == 0 && !a.reflex { w.loose = true } }
+    if matches!(e, E::Task(_) | E::Stop) || matches!(e, E::Steer(_) | E::Draft(_)) && matches!(w.s.mode, Mode::Idle | Mode::Stop) { w.loose = false }
+    let anew = matches!(e, E::Task(_) | E::Stop) || matches!(e, E::Steer(_) | E::Draft(_)) && matches!(w.s.mode, Mode::Idle | Mode::Stop);
+    let lines = matches!(e, E::Surprise { .. }) && w.s.mode == Mode::Run && !w.s.held && w.s.rules.is_empty() && w.s.armed.is_none() && w.s.queue.iter().any(|a| !a.free);
     let ended = if let E::End(i, _) = &e { Some(*i) } else { None };
     let out = w.s.step(e, w.now);
     if ended.is_some_and(|i| w.s.slots[i].st == St::Drain) { return Err("a session that finished is still marked as busy".into()) }
+    if anew { w.task = w.s.epoch } // an action from the task before this one is not this task's business
     if w.s.epoch < before { return Err("epoch went down".into()) }
+    if lines && (w.s.epoch == before || !w.s.queue.is_empty()) { return Err("I23 kept going after something unexpected appeared".into()) }
     for f in out {
         if matches!(f, F::Inject(_) | F::Send { .. } | F::Arm { .. } | F::Check(_)) {
             if w.halted { return Err(format!("I5 stop is final, yet {f:?}")) }
@@ -83,13 +91,17 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
                 if w.done.contains(&a.id) || a.id <= w.last { return Err("I7 out of order or repeated".into()) }
                 if !a.free && !w.fresh.contains(&a.id) { return Err("I3 injected without a fresh screen check".into()) }
                 if a.action.point() == Some(GATED) && !w.yes.contains(&a.id) { return Err("I6 gated action ran without a yes".into()) }
+                if a.rule == 0 && !a.reflex { w.blind = true }
                 w.last = a.id; w.inject.push(a.id); w.done.push(a.id);
             }
             F::AskConfirm(id, _) => w.asked.push(id),
-            F::Send { slot, epoch, .. } => {
+            F::Finished(_) if w.blind && w.guesses < 2 => return Err("I24 finished without seeing the result".into()),
+            F::Send { slot, epoch, status } => {
+                if w.loose && !status.contains("may have gone through") { return Err("I25 an action ran and the model was not told".into()) }
+                w.loose = false;
                 if epoch != w.s.epoch || w.sent[slot].is_some() { return Err("sent a turn to a session that is still answering".into()) }
                 if !w.inject.is_empty() { return Err("looked at the screen in the middle of an action".into()) }
-                w.sent[slot] = Some((u32::MAX, 0)); w.looked = w.now;
+                w.sent[slot] = Some((u32::MAX, 0)); w.looked = w.now; if w.blind { w.guesses = (w.guesses + 1).min(3) } w.blind = false;
             }
             F::Spawn(i, _) => w.warm[i] = true,
             F::Kill(i) => { w.sent[i] = None; w.warm[i] = false }
@@ -114,7 +126,7 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
 
 fn start() -> World {
     let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, gap_max: GAP_MAX, stateless: false };
-    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0, rules: vec![], spent: vec![], looked: 0 }
+    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0, rules: vec![], spent: vec![], looked: 0, blind: false, guesses: 0, loose: false, task: 0 }
 }
 
 #[test] fn every_order_of_events_is_safe() {

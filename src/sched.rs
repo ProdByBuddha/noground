@@ -11,6 +11,8 @@ pub const QUIET_MAX: Ms = 300;   // ...but never wait longer than this, even if 
 pub const GAP_MIN: Ms = 500;     // shortest gap between turns when the model is only waiting
 pub const GAP_MAX: Ms = 8000;
 pub const MURMUR: Ms = 4000;     // look at ordinary movement no more often than this
+pub const CALM: Ms = 5000;
+pub const CHECK: Ms = 1200;     // after acting, look again by now even if nothing moved: the action may not have worked
 pub const POKE: Ms = 15000;      // look again after this long even if nothing changed
 pub const DRAIN_MAX: Ms = 2000;  // an interrupted session must end its turn within this
 pub const RULE_MAX: Ms = 60000;  // rules stop if the model has not looked for this long
@@ -51,6 +53,8 @@ pub enum Event {
     Done(u32),                                 // the actuator finished (or aborted) this action
     Reflex { epoch: u32, at: crate::grammar::P }, ReflexOver { epoch: u32, fired: u32 },
     Fired { epoch: u32, rule: u32 }, RuleBad { rule: u32, why: String },
+    /// Something large and new appeared away from what we last did. `late`: so long after it that we probably did not cause it.
+    Surprise { late: bool },
     Until, Tick,
 }
 
@@ -84,7 +88,7 @@ pub struct State {
     pub mode: Mode, pub epoch: u32, pub slots: [Slot; 2], pub active: usize, pub cfg: Cfg,
     pub held: bool, pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub rules: Vec<Rule>, pub memory: Memory,
     drafted: Option<(String, bool)>, parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, news: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
-    next: Next, gap: Ms, got: u32, ran: u32, pending: Vec<String>, fresh_slot: bool, frame: u32, rules_from: u32,
+    next: Next, gap: Ms, got: u32, ran: u32, pending: Vec<String>, fresh_slot: bool, frame: u32, rules_from: u32, startled: Option<Ms>, doubted: u8,
 }
 
 impl State {
@@ -92,7 +96,7 @@ impl State {
         let s = Slot { st: St::Cold, epoch: 0, used: 0, since: 0 };
         State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, rules: vec![], memory: Memory::default(),
             held: false, drafted: None, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, news: false, changed_at: 0, acted_at: 0, sent_at: 0,
-            next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0, rules_from: 0 }
+            next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0, rules_from: 0, startled: None, doubted: 0 }
     }
 
     pub fn step(&mut self, ev: Event, now: Ms) -> Vec<Effect> {
@@ -112,10 +116,20 @@ impl State {
         if self.armed.take().is_some() { out.push(Effect::Disarm) }
         if self.drop_rules(out) && why.is_some() { self.pending.push("your rules were switched off; write them again if you still need them".into()) }
         // An injection already handed to the actuator stays in `exec` until it reports back: it may be releasing a button.
-        if !matches!(self.exec, Some((_, Phase::Injecting))) { self.exec = None }
+        // Nobody can say yet whether it went through, so the model must hear that it may have, or it would do it twice.
+        let told = why.is_some();
         self.pending.extend(why);
+        match &self.exec {
+            Some((a, Phase::Injecting)) => if a.rule == 0 && !a.reflex && told {
+                let s = a.action.encode(); self.acted = true;
+                self.pending.push(format!("\"{s}\" had already started and may have gone through. Check the picture before you do it again"));
+                self.memory.recent.push_back(format!("{s} (may have gone through)"));
+            },
+            _ => self.exec = None,
+        }
         self.ended = true;
-        self.next = Next::Now;
+        // Give what was just done a moment to show, or the next picture is of the past.
+        self.next = if self.acted { Next::Settle } else { Next::Now };
         self.gap = GAP_MIN;
     }
 
@@ -140,6 +154,7 @@ impl State {
                 self.memory = Memory { task: t.clone(), ..Default::default() };
                 self.pending = vec![format!("TASK: {t}")];
                 self.fresh_slot = false; // the task line itself is the whole context
+                self.doubted = 0;
                 (self.mode, self.next, self.ended, self.got, self.ran) = (Mode::Run, Next::Now, true, 0, 0);
                 out.push(Effect::Halt(false));
             }
@@ -163,6 +178,15 @@ impl State {
             No(id) => if self.mode == Mode::Confirm(id) { self.cancel(Some("the user said no to your last action".into()), now, out); self.mode = Mode::Run },
             Changed => { self.dirty = true; self.changed_at = now }
             News => { self.news = true; self.dirty = true }
+            // Rules, a reflex and `free` all mean that large changes are expected.
+            Surprise { late } => if self.mode == Mode::Run && !self.held && !self.free && self.rules.is_empty() && self.armed.is_none() {
+                let lines = self.exec.is_some() || !self.queue.is_empty();
+                let thinking = self.slots[self.active].st == St::Busy && self.slots[self.active].epoch == self.epoch;
+                if lines { self.cancel(Some(format!("did {}/{}: something new appeared on the screen, so the rest of your lines did not run. Deal with it first if it is in the way, then carry on from where you stopped", self.ran, self.got)), now, out) }
+                // Thinking is interrupted at most once in five seconds, so a restless screen cannot stop all work.
+                else if late && thinking && self.startled.is_none_or(|t| now >= t + CALM) { self.startled = Some(now); self.cancel(Some("something new appeared on the screen while you were thinking; this is the picture now".into()), now, out) }
+                else if late && self.ended && matches!(self.next, Next::At(t) | Next::Until(t) if t > now + 700) { self.pending.push("something new appeared on the screen, so your wait ended early".into()); self.next = Next::Now }
+            },
             Warm(i) => if self.slots[i].st == St::Warming { self.slots[i].st = St::Ready; self.slots[i].since = now },
             Delta(i, b) => {
                 self.slots[i].since = now;
@@ -285,6 +309,8 @@ impl State {
                 Action::Wait(Some(n)) => self.next = Next::At(now + n as Ms),
                 Action::Until(p, n) => { out.push(Effect::WatchUntil(p, n)); self.next = Next::Until(now + n as Ms) }
                 Action::Ask(t) => { self.memory.recent.push_back(format!("ask {t}")); self.mode = Mode::Ask; out.push(Effect::Ask(t)) }
+                // "Done" in the same reply as the last action is a guess: the result has not been seen yet. Look once before believing it.
+                Action::Done(_) if self.acted && self.doubted < 2 => { self.doubted += 1; self.ran -= 1; self.got -= 1; self.next = Next::Settle; self.pending.push("you wrote done before seeing the result. If this picture shows that everything asked for worked, write done again. If not, fix it".into()) }
                 Action::Done(t) => { self.mode = Mode::Idle; self.queue.clear(); self.drop_rules(out); if self.armed.take().is_some() { out.push(Effect::Disarm) } out.push(Effect::Finished(t)) }
                 Action::Off => { self.drop_rules(out); if self.armed.take().is_some() { out.push(Effect::Disarm) } }
                 // The first rule in a reply replaces the rules from earlier replies, so tuning them is one step.
@@ -349,7 +375,7 @@ impl State {
             Next::Now => true,
             Next::Settle => quiet,
             // Small or ordinary movement can wait a few seconds; news cannot. Constant movement elsewhere must not hold news back.
-            Next::Change => self.news && now.saturating_sub(self.sent_at) >= (if self.rules.is_empty() { GAP_MIN } else { RULE_GAP }) || quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap.max(MURMUR) || now.saturating_sub(self.sent_at) >= POKE,
+            Next::Change => self.acted && now.saturating_sub(self.acted_at) >= CHECK || self.news && now.saturating_sub(self.sent_at) >= (if self.rules.is_empty() { GAP_MIN } else { RULE_GAP }) || quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap.max(MURMUR) || now.saturating_sub(self.sent_at) >= POKE,
             Next::At(t) | Next::Until(t) => now >= t,
         }
     }

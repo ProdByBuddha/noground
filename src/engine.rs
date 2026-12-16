@@ -64,7 +64,7 @@ struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Watch, watched: u64, news_at: Option<Pt>, page: Option<Vec<crate::text::Word>>, pattern_says: Vec<String>,
+    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Watch, watched: u64, news_at: Option<Pt>, page: Option<Vec<crate::text::Word>>, pattern_says: Vec<String>, stirred: u64, tries: u32, acted_since: bool, typed: bool,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -85,7 +85,7 @@ impl Engine {
         if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: Default::default(), eye: Default::default(), watched: 0, news_at: None, page: None, pattern_says: vec![] }
+            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: Default::default(), eye: Default::default(), watched: 0, news_at: None, page: None, pattern_says: vec![], stirred: 0, tries: 0, acted_since: false, typed: false }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
@@ -203,9 +203,15 @@ impl Engine {
             Effect::Send { slot, epoch, status } => {
                 self.hub.gate.epoch.store(epoch, SeqCst);
                 if self.stats.turns >= self.o.max_turns { self.stats.finished = Some("stopped: turn limit reached".into()); return self.feed(Event::Stop) }
+                // Has the last thing Claude did changed anything at all? Keep saying so until something does.
+                let idle = self.before.as_ref().zip(self.hub.latest()).is_some_and(|(b, f)| !material_change(b, &f));
+                let waited = self.hub.now().saturating_sub(self.stirred) as f64 / 1000.0;
+                let dead = idle && waited >= 1.0; // a busy computer can take a while to show what we did
+                if !idle { (self.before, self.tries) = (None, 0) } else if dead && self.acted_since { self.tries += 1 }
+                self.acted_since = false;
                 let j = self.picture();
                 self.stats.turns += 1;
-                let status = format!("{status}{}\n{}", if j.is_none() { "\nThe screen looks the same as in your last picture." } else { "" }, self.clock());
+                let status = format!("{status}{}{}\n{}", match (dead, self.tries) { (true, 2..) => format!("\n{} tries in a row changed nothing on the screen. Do not repeat it. Look closer, or try another way", self.tries), (true, _) => format!("\nNothing on the screen has changed in the {waited:.1} s since your last action. {}", if self.typed { "Your text did not arrive: check where the keyboard focus is" } else { "It may not have registered: try it once more" }), _ => String::new() }, if j.is_some() { "" } else if self.stirred > 0 && self.hub.now() < self.stirred + 1000 { "\nNothing has changed on the screen yet, but your last action was less than a second ago." } else { "\nThe screen looks the same as in your last picture." }, self.clock());
                 self.log(json!({"send": status, "jpeg": j.as_ref().map(|j| j.len())}));
                 (self.sent, self.first) = (Instant::now(), false);
                 if let Some(s) = &mut self.slots.lock().unwrap()[slot].s { s.send(j.as_deref(), &status) }
@@ -319,7 +325,12 @@ impl Engine {
         let now = self.hub.now();
         if now < self.watched + 100 { return }
         self.watched = now;
-        if let Some(p) = self.hub.latest().and_then(|f| self.watch.step(&f, now)) { self.news_at = Some(p); self.log(json!({"news": [p.x as i32, p.y as i32]})); self.feed(Event::News) }
+        if let Some(p) = self.hub.latest().and_then(|f| self.watch.step(&f, now)) { self.news_at = Some(p); self.log(json!({"news": [p.x as i32, p.y as i32]})); self.feed(Event::News);
+            // Large, not where we last clicked, and not soon after something we did that could have caused it.
+            let (w, h) = self.watch.size; let f = self.hub.latest().map_or((1, 1), |f| (f.w, f.h));
+            let ours = self.last.is_some_and(|l| (l.x - p.x).abs() < w / 2.0 && (l.y - p.y).abs() < h / 2.0);
+            if w * h > 0.025 * (f.0 * f.1) as f64 && w > 0.08 * f.0 as f64 && h > 0.06 * f.1 as f64 && !ours && now > self.stirred + 400 && self.waiting.is_none() { self.log(json!({"surprise": [p.x as i32, p.y as i32, w as i32, h as i32]})); self.feed(Event::Surprise { late: now > self.stirred + 2500 }) }
+        }
         let room = self.hub.camera.lock().unwrap().back().cloned();
         if let Some(p) = room.and_then(|f| self.eye.step(&f, now)) { self.log(json!({"room": [p.x as i32, p.y as i32]})); self.feed(Event::News) }
     }
@@ -384,7 +395,11 @@ impl Engine {
     }
 
     fn inject(&mut self, a: Act) {
-        if !a.reflex { self.before = self.hub.latest() }
+        // Waiting lines do nothing to the screen, so they must not count as the last thing Claude did.
+        let acts = !a.reflex && !matches!(a.action, Action::Move(_) | Action::Pause(_) | Action::At(_) | Action::See(_));
+        if acts { self.before = self.hub.latest(); self.acted_since = true; self.typed = matches!(a.action, Action::Type(_)) }
+        // Plain typing explains small changes where it lands; everything else can open or close things.
+        if (acts || a.reflex) && !matches!(&a.action, Action::Type(t) if !t.contains('\n')) { self.stirred = self.hub.now() }
         let s = self.os.scale();
         // A reflex reports screen points directly; the model's points go through the picture it was shown.
         let px: Vec<Pt> = if a.rule > 0 { self.rule_at.get(&a.rule).map(|r| r.0.clone()).unwrap_or_default() } else if a.reflex { a.action.points().iter().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }).collect() } else if let Some(q) = self.moved.remove(&a.id) { vec![q] } else { a.action.points().iter().filter_map(|p| self.map.to_screen(*p)).collect() };

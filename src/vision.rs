@@ -52,6 +52,8 @@ impl Map {
     /// Where a point in the image is on the screen. None for the gutter and beyond the edges.
     pub fn to_screen(&self, p: P) -> Option<Pt> {
         let (x, y) = if self.thousandths { ((p.x as usize * self.w + 500) / 1000, (p.y as usize * self.h + 500) / 1000) } else { (p.x as usize, p.y as usize) };
+        // One past the last pixel is how the model writes "to the edge".
+        let (x, y) = (if x == self.w { x - 1 } else { x }, if y == self.h { y - 1 } else { y });
         let inside = |r: &Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
         if inside(&self.over) {
             Some(Pt { x: (x as f64 + 0.5) * self.screen.0 as f64 / self.over.w as f64, y: (y as f64 + 0.5) * self.screen.1 as f64 / self.over.h as f64 })

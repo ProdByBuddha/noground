@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>Visitor pass</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#F4F1EA;color:#0B0B0E;font:20px system-ui;display:grid;grid-template-columns:420px 620px;gap:60px;justify-content:center;padding:50px}pre{background:#0B0B0E;color:#F4F1EA;padding:26px;border-radius:12px;font:18px/1.9 ui-monospace,monospace;margin:0}label{display:block;margin:0 0 12px}input,textarea{width:100%;font:20px system-ui;padding:9px;border:2px solid #cfc9bc;border-radius:8px}button{font:600 20px system-ui;padding:14px 26px;border:0;border-radius:8px;background:#FF4D00;color:#0B0B0E}#m{position:fixed;inset:0;background:#0009;display:none;place-items:center}#m div{background:#fff;padding:34px;border-radius:14px;width:560px}#e{color:#b3261e;font-weight:600;min-height:30px;margin:12px 0}</style>
+<pre>VISITOR
+
+Name     Dana Whitfield
+Company  Lakeshore Tools
+Email    dana@example.org
+Phone    (612) 555-0143
+Host     Priya Raman
+Reason   Quarterly safety
+         review of line 4</pre>
+<div><h1 style="margin:0 0 18px">Visitor pass</h1><form id="f" onsubmit="return false"><label>Name<input id="name"></label><label>Company<input id="company"></label><label>Email<input id="email"></label><label>Phone<input id="phone"></label><label>Host<input id="host"></label><label>Reason<input id="reason"></label><div id="e"></div><button id="s" type="button">Submit</button></form></div>
+<div id="m"><div><h2 style="margin-top:0">Are you still there?</h2><p>Type STAY to keep this form open.</p><input id="stay"><p><button type="button" id="k">Keep open</button></p></div></div>
+<script>// Three kinds of trouble: a pop-up that takes the keyboard, a button that ignores the first click, and an error that comes late.
+const $=i=>document.getElementById(i),W={name:'Dana Whitfield',company:'Lakeshore Tools',email:'dana@example.org',phone:'6125550143',host:'Priya Raman',reason:'Quarterly safety review of line 4'};let popped=0,clicks=0,log=[];
+$('email').addEventListener('input',()=>{if(!popped){popped=1;setTimeout(()=>{$('m').style.display='grid';$('stay').focus();log.push('popup')},+new URLSearchParams(location.search).get('d')||60)}});
+$('k').onclick=()=>{if($('stay').value.trim()=='STAY'){$('m').style.display='none';log.push('closed')}else $('stay').value=''};
+$('s').onclick=()=>{clicks++;log.push('submit');if(clicks==1)return;setTimeout(()=>{if(!/^\d{10}$/.test($('phone').value))return $('e').textContent='Phone must be 10 digits, with no spaces or symbols.';const bad=Object.keys(W).filter(k=>$(k).value.trim()!=W[k]);document.body.innerHTML='<h1>Pass printed for '+($('name').value||'nobody')+'</h1>';fetch('/r?R'+(bad.length?'WRONG-'+bad.join('-'):'OK')+'&',{method:'POST'})},700)}</script>

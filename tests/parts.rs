@@ -256,3 +256,9 @@ proptest! {
     assert_eq!(at(45.0, 110.0).as_deref(), Some("Send now")); assert_eq!(at(5.0, 118.0).as_deref(), Some("Send now"));
     assert_eq!(at(230.0, 92.0).as_deref(), Some("Save draft")); assert_eq!(at(600.0, 110.0), None); assert_eq!(at(45.0, 60.0), None);
 }
+#[test] fn a_box_drawn_to_the_edge_keeps_its_corner() {
+    for m in [Map::layout(1600, 900, Pt { x: 800.0, y: 450.0 }), Map::compact(1600, 900, Pt { x: 800.0, y: 450.0 }, 1)] {
+        assert!(m.to_screen(P { x: m.w as u16, y: 100 }).is_some()); assert!(m.to_screen(P { x: m.w as u16 + 1, y: 100 }).is_none());
+        assert!(m.to_screen(P { x: 10, y: m.h as u16 + 1 }).is_none());
+    }
+}

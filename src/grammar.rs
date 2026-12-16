@@ -178,6 +178,8 @@ fn parse(s: &str) -> Option<Action> {
         ("box", Some(r)) => { let (a, r) = point(r)?; let (b, r) = point(r)?; return Some(Box(a, b, unescape(r.strip_prefix(' ').unwrap_or(r))?)) }
         ("when" | "once", Some(r)) => {
             let (a, r) = point(r)?; let (b, r) = point(r)?;
+            // Any two opposite corners describe the same box.
+            let (a, b) = (P { x: a.x.min(b.x), y: a.y.min(b.y) }, P { x: a.x.max(b.x), y: a.y.max(b.y) });
             let act = parse(r.strip_prefix(' ').filter(|r| !r.is_empty())?)?;
             return (b.x > a.x && b.y > a.y && matches!(act, Click(..) | Double(_) | Right(_) | Drag(_) | Keys(_))).then(|| When { a, b, once: verb == "once", act: std::boxed::Box::new(act) });
         }
@@ -220,7 +222,9 @@ fn chord(s: &str) -> Option<Chord> {
     let mut c = Chord { cmd: false, ctrl: false, alt: false, shift: false, fun: false, key: String::new(), times, hold };
     let mut parts: Vec<&str> = s.split('+').collect();
     let key = parts.pop()?;
-    for m in parts { *match m { "cmd" => &mut c.cmd, "ctrl" => &mut c.ctrl, "alt" => &mut c.alt, "shift" => &mut c.shift, "fn" => &mut c.fun, _ => return None } = true }
+    for m in parts { *match m { "cmd" | "command" | "super" | "meta" | "win" => &mut c.cmd, "ctrl" | "control" => &mut c.ctrl, "alt" | "option" => &mut c.alt, "shift" => &mut c.shift, "fn" => &mut c.fun, _ => return None } = true }
+    // Other common names for the same keys. Refusing them only costs a turn.
+    let key = match key { "escape" => "esc", "return" => "enter", "del" => "delete", "pageup" => "pgup", "pagedown" => "pgdn", "spacebar" => "space", k => k };
     let one = key.len() == 1 && (key.as_bytes()[0].is_ascii_lowercase() || key.as_bytes()[0].is_ascii_digit() || ",./;'[]\\-=`".contains(key));
     if !one && !NAMED.contains(&key) { return None }
     c.key = key.into();
