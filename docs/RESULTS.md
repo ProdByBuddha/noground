@@ -151,3 +151,5 @@ The clips in "Knowing when to look" were made up. This is the same method with t
 **On screens it is much better than a timer. On people it is not:** it reacts a little sooner, but it looks just as often, and a timer misses less. It is also weak on short result text (42% caught) and small pop-up notices (62%). Other settings gave fewer looks only by missing more, so the settings have not changed. These numbers come from a Python copy of the method, which leaves out two small shortcuts in the Rust version.
 
 An earlier version of this page gave 17 looks per quiet minute for 70% of movements and gestures. That number is withdrawn: about half of the missed hand movements could not be seen from that camera.
+
+**Can a learned model do better?** We trained a 5.8M-parameter one to find out and published it with its scores in [look-gate](../look-gate/README.md). On screens it is about level with noground's own rule. For people sitting down or standing up at a webcam, a simple check for large movements did better than the model. That check misses most changes between hand signs, so noground keeps its current rule and does not use the model.
