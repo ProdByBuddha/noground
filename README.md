@@ -6,7 +6,7 @@ A frontier model using your computer in real time.
 
 noground shows Claude (or GPT through Codex) a small picture of your screen and runs what it writes back, line by line, as the words arrive. It talks to Claude by running your own installed copy of Claude Code, unmodified; noground never sees your login. There are no tool calls and no API keys. The model makes every decision; local code only carries them out, pauses them or refuses them.
 
-https://github.com/tcmartin/noground/raw/main/media/final/noground-wide.mp4
+[**Website and videos**](https://tcmartin.github.io/noground/) · [**Download for Mac or Linux**](https://github.com/tcmartin/noground/releases/latest)
 
 ## What you need
 

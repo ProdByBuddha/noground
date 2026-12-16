@@ -7,7 +7,7 @@ jobs:
   mac:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cargo test --release
         env: { NG_DEPTH: "6" }
       - run: python3 scripts/mutate.py
@@ -19,8 +19,8 @@ jobs:
           - { os: ubuntu-24.04-arm, arch: aarch64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: actions/checkout@v5
+      - run: (sudo apt-get update || true); sudo apt-get install -y musl-tools
       - run: rustup target add ${{ matrix.arch }}-unknown-linux-musl
       - run: cargo test --release
         env: { NG_DEPTH: "6" }
@@ -29,5 +29,5 @@ jobs:
           mkdir -p out/noground && cp target/${{ matrix.arch }}-unknown-linux-musl/release/noground LICENSE README.md out/noground/
           strip out/noground/noground && out/noground/noground --version
           tar -C out -czf noground-linux-${{ matrix.arch }}.tar.gz noground
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: { name: "noground-linux-${{ matrix.arch }}", path: "*.tar.gz" }
