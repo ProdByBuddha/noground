@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>Falling tiles</title>
+<style>html,body{margin:0;height:100%;background:#0B0B0E;color:#F4F1EA;font:600 22px system-ui,sans-serif;overflow:hidden}#b{position:absolute;inset:0 auto 0 50%;translate:-50%;display:block}#s{position:absolute;left:40px;top:40px;line-height:1.9}#s b{font-size:54px;display:block;line-height:1;color:#FF4D00}#k{position:absolute;right:40px;top:40px;width:260px;color:#A8A49C;font-weight:400}</style>
+<canvas id="b" width="640" height="900"></canvas><div id="s"></div><div id="k">Press D, F, J or K when a tile in that column touches the orange line. Space starts a new game. Three mistakes end it.</div>
+<script>
+// Tiles fall down four columns and speed up. ?v= start speed, ?a= how much faster each second, ?n= tiles before it stops.
+const q=new URLSearchParams(location.search),V=+q.get('v')||420,A=+q.get('a')||9,N=+q.get('n')||1e9,L=720,H=90,W=160,c=b.getContext('2d'),K='dfjk';let T,v,hit,bad,miss,on=false,last,next,seed,t0,flash,best=0,over='Press space to start';
+const r=()=>(seed=(seed*16807)%2147483647)/2147483647;
+function start(){T=[];v=V;hit=bad=miss=0;on=true;last=performance.now();t0=last;next=0;seed=+q.get('seed')||7;flash=[0,0,0,0];over='';lane=-1}
+let lane=-1;
+addEventListener('keydown',e=>{if(e.code=='Space'&&!on)return start();const i=K.indexOf(e.key);if(i<0||!on||e.repeat)return;const t=T.find(t=>!t.ok&&t.l==i&&t.y+H>=L-70&&t.y<=L+10);if(t){t.ok=1;hit++;flash[i]=performance.now()}else bad++});
+function end(){on=false;best=Math.max(best,hit);over=hit>=N?'All '+N+' tiles':'Game over. Press space';}
+function f(now){const d=Math.min(.05,(now-last)/1000||0);last=now;c.fillStyle='#F4F1EA';c.fillRect(0,0,640,900);
+ if(on){v+=A*d;next-=v*d;if(next<=0&&hit+T.filter(t=>!t.ok).length<N){let l;do l=Math.floor(r()*4);while(l==lane);lane=l;T.push({l,y:-H});next+=H+70}
+  for(const t of T){t.y+=v*d;if(!t.ok&&!t.lost&&t.y>L+10){t.lost=1;miss++}}T=T.filter(t=>t.y<900);if(bad+miss>=3||hit>=N)end()}
+ c.strokeStyle='#ddd8cd';c.lineWidth=2;for(let i=1;i<4;i++){c.beginPath();c.moveTo(i*W,0);c.lineTo(i*W,900);c.stroke()}
+ for(const t of T||[]){c.fillStyle=t.ok?'#FF4D00':'#0B0B0E';c.fillRect(t.l*W+8,t.y,W-16,H)}
+ c.fillStyle='#FF4D00';c.fillRect(0,L,640,4);c.fillStyle='#8a857b';c.font='600 26px system-ui';c.textAlign='center';for(let i=0;i<4;i++)c.fillText(K[i].toUpperCase(),i*W+80,L+60);
+ s.innerHTML=`<b>${hit||0}</b>tiles hit<br>${((v||0)/160).toFixed(1)} a second<br>${(bad||0)+(miss||0)} mistakes<br>best ${best}<br><br>${over}`;window.R={hit,bad,miss,v,on,best};requestAnimationFrame(f)}
+requestAnimationFrame(f);
+</script>

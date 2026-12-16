@@ -6,7 +6,8 @@
 pub struct P { pub x: u16, pub y: u16 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Chord { pub cmd: bool, pub ctrl: bool, pub alt: bool, pub shift: bool, pub fun: bool, pub key: String, pub times: u16 }
+pub struct Chord { pub cmd: bool, pub ctrl: bool, pub alt: bool, pub shift: bool, pub fun: bool, pub key: String, pub times: u16, /// How long to hold it down, in milliseconds; 0 is a tap.
+    pub hold: u16 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -18,6 +19,8 @@ pub enum Action {
     Pause(u16), At(u16),
     Look(P), Wait(Option<u16>), Until(P, u16), Ask(String), Done(String),
     Hit { a: P, b: P, max: u16, secs: u16 }, Off, Free,
+    /// A rule: when something enters the box (or, with `once`, when the box changes at all), do this.
+    When { a: P, b: P, once: bool, act: std::boxed::Box<Action> },
     Say(String), Mark(P, String), Box(P, P, String), Note(String),
 }
 
@@ -41,6 +44,7 @@ impl Action {
             Action::Drag(v) => v.clone(),
             Action::Look(p) | Action::Until(p, _) | Action::Mark(p, _) => vec![*p],
             Action::Hit { a, b, .. } | Action::Box(a, b, _) => vec![*a, *b],
+            Action::When { a, b, act, .. } => [vec![*a, *b], act.points()].concat(),
             a => a.point().into_iter().collect(),
         }
     }
@@ -59,6 +63,7 @@ impl Action {
                 let mut s = String::new();
                 for (on, n) in [(c.cmd, "cmd+"), (c.ctrl, "ctrl+"), (c.alt, "alt+"), (c.shift, "shift+"), (c.fun, "fn+")] { if on { s += n } }
                 s += &c.key;
+                if c.hold != 0 { s += &format!("~{}", c.hold) }
                 if c.times != 1 { s += &format!("*{}", c.times) }
                 s
             }).collect::<Vec<_>>().join(" ")),
@@ -72,6 +77,7 @@ impl Action {
             Action::Wait(Some(n)) => format!("w {n}"),
             Action::Until(a, n) => format!("until {} {n}", p(a)),
             Action::Hit { a, b, max, secs } => format!("hit {}{} {max} {secs}", p(a), p(b)),
+            Action::When { a, b, once, act } => format!("{} {}{} {}", if *once { "once" } else { "when" }, p(a), p(b), act.encode()),
             Action::Off => "off".into(),
             Action::Free => "free".into(),
             Action::Say(t) => format!("say {}", escape(t)),
@@ -125,7 +131,7 @@ fn is_prose(b: &[u8]) -> bool {
     let Ok(s) = std::str::from_utf8(b) else { return false };
     s.starts_with(|c: char| c.is_ascii_uppercase()) && s.split_whitespace().count() >= 3 && !s.split_whitespace().next().is_some_and(|w| VERBS.contains(&w.to_lowercase().as_str()))
 }
-const VERBS: &[&str] = &["t", "k", "w", "c", "p", "at", "see", "d", "r", "m", "g", "s", "z", "until", "hit", "off", "free", "say", "mark", "box", "ask", "note", "done"];
+const VERBS: &[&str] = &["t", "k", "w", "c", "p", "at", "see", "d", "r", "m", "g", "s", "z", "until", "hit", "when", "once", "off", "free", "say", "mark", "box", "ask", "note", "done"];
 
 fn digits3(s: &str) -> Option<(u16, &str)> {
     let h = s.get(..3)?;
@@ -170,6 +176,11 @@ fn parse(s: &str) -> Option<Action> {
         ("until", Some(r)) => { let (p, r) = point(r)?; return Some(Until(p, if r.is_empty() { 5000 } else { millis(r.strip_prefix(' ')?)? })) }
         ("mark", Some(r)) => { let (p, r) = point(r)?; return Some(Mark(p, unescape(r.strip_prefix(' ')?)?)) }
         ("box", Some(r)) => { let (a, r) = point(r)?; let (b, r) = point(r)?; return Some(Box(a, b, unescape(r.strip_prefix(' ').unwrap_or(r))?)) }
+        ("when" | "once", Some(r)) => {
+            let (a, r) = point(r)?; let (b, r) = point(r)?;
+            let act = parse(r.strip_prefix(' ').filter(|r| !r.is_empty())?)?;
+            return (b.x > a.x && b.y > a.y && matches!(act, Click(..) | Double(_) | Right(_) | Drag(_) | Keys(_))).then(|| When { a, b, once: verb == "once", act: std::boxed::Box::new(act) });
+        }
         ("hit", Some(r)) => {
             let (a, r) = point(r)?; let (b, r) = point(r)?;
             let mut n = [20, 10];
@@ -205,7 +216,8 @@ const NAMED: &[&str] = &["enter", "tab", "esc", "space", "backspace", "delete", 
 
 fn chord(s: &str) -> Option<Chord> {
     let (s, times) = match s.split_once('*') { Some((a, n)) => (a, num(n).filter(|n| (1..=100).contains(n))?), None => (s, 1) };
-    let mut c = Chord { cmd: false, ctrl: false, alt: false, shift: false, fun: false, key: String::new(), times };
+    let (s, hold) = match s.split_once('~') { Some((a, n)) => (a, num(n).filter(|n| (1..=3000).contains(n))?), None => (s, 0) };
+    let mut c = Chord { cmd: false, ctrl: false, alt: false, shift: false, fun: false, key: String::new(), times, hold };
     let mut parts: Vec<&str> = s.split('+').collect();
     let key = parts.pop()?;
     for m in parts { *match m { "cmd" => &mut c.cmd, "ctrl" => &mut c.ctrl, "alt" => &mut c.alt, "shift" => &mut c.shift, "fn" => &mut c.fun, _ => return None } = true }

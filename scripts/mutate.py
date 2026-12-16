@@ -12,7 +12,7 @@ M = [
  ('ignores the user taking over', 'self.mode = Mode::Takeover;\n', '\n'),
  ('takeover does not cancel', 'self.cancel(Some("the user took the mouse or keyboard, then handed it back".into()), now, out);', ''),
  ('stop does not stick', 'self.mode = Mode::Stop;', ''),
- ('reflex survives a cancel', 'if self.armed.take().is_some() { out.push(Effect::Disarm) }\n        // An', '// An'),
+ ('reflex survives a cancel', 'if self.armed.take().is_some() { out.push(Effect::Disarm) }\n        if self.drop', 'if self.drop'),
  ('forgets an injection in flight', 'if !matches!(self.exec, Some((_, Phase::Injecting))) { self.exec = None }', 'self.exec = None;'),
  ('queue survives a cancel', 'self.queue.clear();\n        self.parser', 'self.parser'),
  ('looks while acting', 'if !self.ended || self.exec.is_some() ||', 'if !self.ended ||'),
@@ -21,6 +21,10 @@ M = [
  ('any yes approves', ('Yes(id) => if self.mode == Mode::Confirm(id) {', 'if a.id == id && a.epoch == self.epoch { *p'), ('Yes(_) => if matches!(self.mode, Mode::Confirm(_)) {', 'if true { *p')),
  ('late reflex accepted', 'self.armed == Some(epoch) && epoch == self.epoch &&', ''),
  ('drained session never recovers', 'St::Drain => self.slots[i].st = St::Ready,', 'St::Drain => {}'),
+ ('rules survive a cancel', 'if self.drop_rules(out) && why.is_some()', 'if false'),
+ ('a switched-off rule still fires', 'if self.mode == Mode::Run && epoch == self.epoch && !self.held && self.exec.is_none() && self.queue.is_empty() {\n                if let Some(r) = self.rules.iter_mut().find(|r| r.id == rule) {\n                    r.fired += 1;\n                    let action = r.act.clone();', 'if self.exec.is_none() {\n                { let action = self.rules.first().map_or(Action::Click(crate::grammar::P { x: 1, y: 1 }, 1), |r| r.act.clone());'),
+ ('a one-time rule fires again', 'self.rules.remove(i);\n                    self.pending.push(format!("rule done', 'self.pending.push(format!("rule done'),
+ ('rules run on with nobody looking', 'if now.saturating_sub(self.sent_at) > RULE_MAX && self.drop_rules(out)', 'if false'),
 ]
 missed = []
 env = dict(os.environ, NG_DEPTH=os.environ.get('NG_DEPTH', '6'), CARGO_TARGET_DIR=str(root/'target/mut-build'))

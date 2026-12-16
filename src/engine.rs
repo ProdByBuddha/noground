@@ -57,12 +57,14 @@ pub struct Opts { pub kind: Kind, pub policy: Policy, pub cfg: Cfg, pub max_turn
 pub struct Stats { pub turns: u32, pub usage: Usage, pub model: i32, pub batch: i32, pub reflex: u32, pub clicks: u32, pub first_token_ms: Vec<u64>, pub finished: Option<String> }
 
 struct Slot { s: Option<Box<dyn Session>>, gen: u64, warm: u8 }
+struct Rules { stop: Arc<std::sync::atomic::AtomicBool>, list: Arc<Mutex<Vec<Armed>>>, busy: Arc<(Mutex<bool>, Condvar)>, took: Arc<AtomicBool> }
+struct Armed { id: u32, once: bool, trig: Trigger, due: Option<Instant> }
 struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>, Condvar)> }
 
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Watch, watched: u64, news_at: Option<Pt>,
+    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Watch, watched: u64, news_at: Option<Pt>,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -83,7 +85,7 @@ impl Engine {
         if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: Default::default(), eye: Default::default(), watched: 0, news_at: None }
+            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: Default::default(), eye: Default::default(), watched: 0, news_at: None }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
@@ -96,8 +98,12 @@ impl Engine {
                 Ok(In::Ev(e)) => {
                     if matches!(e, Event::Done(_)) { self.done_at = self.hub.now() }
                     let reflex = matches!(e, Event::Reflex { .. }) || matches!((&e, &self.state.exec), (Event::Done(i), Some((a, _))) if a.reflex && a.id == *i);
+                    let fired = if let Event::Fired { rule, .. } = e { Some(rule) } else { None };
+                    let rule = fired.is_some() || matches!((&e, &self.state.exec), (Event::Done(i), Some((a, _))) if a.rule > 0 && a.id == *i);
                     self.feed(e);
+                    if let (Some(id), Some(r)) = (fired, &self.rules) { r.took.store(matches!(&self.state.exec, Some((a, _)) if a.rule == id), SeqCst) }
                     self.run_checks();
+                    if rule && !matches!(&self.state.exec, Some((a, _)) if a.rule > 0) { if let Some(r) = &self.rules { *r.busy.0.lock().unwrap() = false; r.busy.1.notify_all() } }
                     if reflex && self.state.exec.is_none() { if let Some(r) = &self.reflex { *r.busy.0.lock().unwrap() = false; r.busy.1.notify_all() } }
                 }
                 Ok(In::Frame) => self.on_frame(),
@@ -109,7 +115,7 @@ impl Engine {
             self.run_watch();
             if self.o.once && (self.stats.finished.is_some() || self.state.mode == crate::sched::Mode::Stop) { break }
         }
-        self.end_reflex();
+        self.end_reflex(); self.end_rules();
         self.log(json!({"summary": {"turns": self.stats.turns, "input": self.stats.usage.input, "cached": self.stats.usage.cached, "output": self.stats.usage.output, "model": self.stats.model, "batch": self.stats.batch, "reflex": self.stats.reflex, "clicks": self.stats.clicks, "first_token_ms": self.stats.first_token_ms, "finished": self.stats.finished}}));
         self.stats
     }
@@ -212,6 +218,8 @@ impl Engine {
             Effect::WatchUntil(p, _) => if let Some(f) = self.hub.latest() { self.until = Some((p, f, self.map.clone())) },
             Effect::Arm { epoch, action } => self.arm(epoch, action),
             Effect::Disarm => self.end_reflex(),
+            Effect::Rule(a) => self.add_rule(a),
+            Effect::DropRules => self.end_rules(),
             Effect::Ask(t) => { self.os.show(json!({"ask": t})); self.say(&t) }
             Effect::Finished(t) => { self.say(&t); self.os.show(json!({"done": t})); self.stats.finished = Some(t) }
             Effect::Show(a) => {
@@ -270,7 +278,7 @@ impl Engine {
             }
             if let Action::Name(l) | Action::See(l) = &a.action { self.seek(a.id, l.clone()); self.waiting = Some(a); continue }
             if !a.reflex && a.action.points().iter().any(|p| self.map.to_screen(*p).is_none()) { self.feed(Event::Checked { act: a.id, fresh: true, verdict: Verdict::Refuse("that point is outside the picture".into()) }); continue }
-            let mut at = if a.reflex { a.action.point().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }) } else { a.action.point().and_then(|p| self.map.to_screen(p)) };
+            let mut at = if a.rule > 0 { self.rule_at.get(&a.rule).and_then(|r| r.0.first().copied()) } else if a.reflex { a.action.point().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }) } else { a.action.point().and_then(|p| self.map.to_screen(p)) };
             let mut fresh = match (&mut self.guard, at) { (Some(g), Some(p)) if !a.free => g.check(&f, p), _ => Fresh::Yes };
             if fresh == Fresh::Wait { self.checks.push(a); continue }
             // The target changed. If the same thing is now somewhere else, go to it. Safety is checked at the new place.
@@ -359,7 +367,7 @@ impl Engine {
         if !a.reflex { self.before = self.hub.latest() }
         let s = self.os.scale();
         // A reflex reports screen points directly; the model's points go through the picture it was shown.
-        let px: Vec<Pt> = if a.reflex { a.action.points().iter().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }).collect() } else if let Some(q) = self.moved.remove(&a.id) { vec![q] } else { a.action.points().iter().filter_map(|p| self.map.to_screen(*p)).collect() };
+        let px: Vec<Pt> = if a.rule > 0 { self.rule_at.get(&a.rule).map(|r| r.0.clone()).unwrap_or_default() } else if a.reflex { a.action.points().iter().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }).collect() } else if let Some(q) = self.moved.remove(&a.id) { vec![q] } else { a.action.points().iter().filter_map(|p| self.map.to_screen(*p)).collect() };
         let pts: Vec<Pt> = px.iter().map(|p| Pt { x: p.x / s, y: p.y / s }).collect();
         if !a.reflex { if let Some(p) = px.last() { self.last = Some(*p) } if let Some(g) = &mut self.guard { for p in &px { g.acted(*p, self.hub.now()) } } }
         let n = match a.action { Action::Click(_, n) => n as u32, Action::Double(_) => 2, Action::Right(_) | Action::Name(_) => 1, _ => 0 };
@@ -367,6 +375,7 @@ impl Engine {
         let label = if a.reflex { self.stats.reflex += 1; "REFLEX" } else if self.sizes.get(&self.stats.turns).is_some_and(|c| *c > 1) { if self.sizes[&self.stats.turns] == 2 { self.stats.model -= 1; self.stats.batch += 1 } self.stats.batch += 1; "BATCH" } else { self.stats.model += 1; "MODEL" };
         for _ in 0..n.max(1) { self.recent.push_back(Instant::now()) }
         if let Some(p) = pts.last() { self.os.show(json!({"tap": [p.x, p.y], "label": label})) }
+        if let Some((_, r)) = self.rule_at.get(&a.rule) { self.os.show(json!({"fired": [r.x as f64 / s, r.y as f64 / s, r.w as f64 / s, r.h as f64 / s], "does": a.action.encode()})) }
         let _ = self.act_tx.send((a.clone(), actuator::plan(&a.action, &pts, self.o.hold_ms)));
         self.hud_as(label);
     }
@@ -427,6 +436,47 @@ impl Engine {
             if !stop.load(SeqCst) { hub.send(Event::ReflexOver { epoch, fired }) }
         });
     }
+    /// Switches on one rule. All rules are watched by one thread, which reports what it sees; the scheduler decides whether to act.
+    fn add_rule(&mut self, act: Act) {
+        let Action::When { a, b, once, act: inner } = &act.action else { return };
+        let bad = |why: &str| Event::RuleBad { rule: act.id, why: why.into() };
+        let pts: Option<Vec<Pt>> = inner.points().iter().map(|p| self.map.to_screen(*p)).collect();
+        let (Some(p), Some(q), Some(pts), Some(g)) = (self.map.to_screen(*a), self.map.to_screen(*b), pts, &self.guard) else { return self.feed(bad("a point is outside the picture")) };
+        if q.x <= p.x || q.y <= p.y { return self.feed(bad("both corners must be in the same part of the picture")) }
+        let r = Rect { x: p.x as usize, y: p.y as usize, w: (q.x - p.x) as usize, h: (q.y - p.y) as usize };
+        let Some(trig) = Trigger::new(g.basis(), r, *once) else { return self.feed(bad("the box is too small")) };
+        let s = self.os.scale();
+        self.log(json!({"rule": act.id, "box": [r.x, r.y, r.w, r.h], "does": inner.encode()}));
+        self.os.show(json!({"box": [[p.x / s, p.y / s], [q.x / s, q.y / s]], "text": inner.encode()}));
+        self.rule_at.insert(act.id, (pts, r));
+        let new = Armed { id: act.id, once: *once, trig, due: None };
+        if let Some(rules) = &self.rules { rules.list.lock().unwrap().push(new); return }
+        let rules = Rules { stop: Arc::default(), list: Arc::new(Mutex::new(vec![new])), busy: Arc::default(), took: Arc::default() };
+        let (stop, list, busy, took, hub, epoch) = (rules.stop.clone(), rules.list.clone(), rules.busy.clone(), rules.took.clone(), self.hub.clone(), act.epoch);
+        self.rules = Some(rules);
+        std::thread::spawn(move || {
+            let mut seen = u64::MAX;
+            while !stop.load(SeqCst) {
+                let frame = hub.next_frame(seen, Duration::from_millis(5));
+                let now = Instant::now();
+                let due: Vec<u32> = {
+                    let mut l = list.lock().unwrap();
+                    if let Some((f, n)) = &frame { seen = *n; for r in l.iter_mut() { if r.trig.step(f) { r.due = Some(now) } } }
+                    // A repeated rule that could not run right away is too late to be useful. A one-time rule waits its turn.
+                    for r in l.iter_mut() { if !r.once && r.due.is_some_and(|d| now - d > Duration::from_millis(150)) { r.due = None } }
+                    l.iter().filter(|r| r.due.is_some()).map(|r| r.id).collect()
+                };
+                for id in due {
+                    *busy.0.lock().unwrap() = true;
+                    if stop.load(SeqCst) || hub.tx.send(In::Ev(Event::Fired { epoch, rule: id })).is_err() { return }
+                    let g = busy.0.lock().unwrap();
+                    drop(busy.1.wait_timeout_while(g, Duration::from_millis(400), |b| *b).unwrap());
+                    if took.load(SeqCst) { let mut l = list.lock().unwrap(); l.retain(|r| !(r.once && r.id == id)); if let Some(r) = l.iter_mut().find(|r| r.id == id) { r.due = None } }
+                }
+            }
+        });
+    }
+    fn end_rules(&mut self) { if let Some(r) = self.rules.take() { r.stop.store(true, SeqCst); *r.busy.0.lock().unwrap() = false; r.busy.1.notify_all(); } self.rule_at.clear() }
     fn end_reflex(&mut self) { if let Some(r) = self.reflex.take() { r.stop.store(true, SeqCst); *r.busy.0.lock().unwrap() = false; r.busy.1.notify_all(); self.os.show(json!({"reflex": false})) } }
 }
 fn wall_ms() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }

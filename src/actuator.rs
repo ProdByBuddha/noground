@@ -34,9 +34,12 @@ pub fn plan(a: &Action, pts: &[Pt], hold_ms: u64) -> Vec<Raw> {
             v.extend([Sleep(12), Up(*pts.last().unwrap_or(&p), LEFT, 1)]);
         }
         Action::Scroll(_, dy, dx) => { v.push(Move(p, false)); let n = dy.abs().max(dx.abs()).clamp(1, 60); for i in 0..n { v.extend([Scroll(p, if i < dy.abs() { dy.signum() } else { 0 }, if i < dx.abs() { dx.signum() } else { 0 }), Sleep(6)]) } }
-        Action::Keys(k) => for c in k { for _ in 0..c.times { v.extend([Key { chord: c.clone(), down: true }, Sleep(hold_ms), Key { chord: c.clone(), down: false }, Sleep(hold_ms)]) } },
+        Action::Keys(k) => for c in k { for _ in 0..c.times { v.push(Key { chord: c.clone(), down: true });
+            // A long hold is many short waits, so letting go never has to wait for the end of it.
+            if c.hold == 0 { v.push(Sleep(hold_ms)) } else { let mut left = c.hold as u64; while left > 0 { let n = left.min(10); v.push(Sleep(n)); left -= n } }
+            v.extend([Key { chord: c.clone(), down: false }, Sleep(hold_ms)]) } },
         Action::Type(t) => {
-            let key = |k: &str| Chord { cmd: false, ctrl: false, alt: false, shift: false, fun: false, key: k.into(), times: 1 };
+            let key = |k: &str| Chord { cmd: false, ctrl: false, alt: false, shift: false, fun: false, key: k.into(), times: 1, hold: 0 };
             let mut run = String::new();
             let flush = |run: &mut String, v: &mut Vec<Raw>| if !run.is_empty() { v.extend([Text(std::mem::take(run)), Sleep(4)]) };
             for c in t.chars() {

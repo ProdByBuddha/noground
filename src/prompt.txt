@@ -19,7 +19,7 @@ r123456           right-click
 m123456           move the pointer there
 g123456654321     drag from the first point to the last; add more points to follow a path
 s123456+3         scroll down 3 notches with the pointer at that point; -3 scrolls up
-k cmd+s           press a key or chord. Several in order: k up left up. Repeat: k down*5
+k cmd+s           press a key or chord. Several in order: k up left up. Repeat: k down*5. Hold a key down for 300 ms: k space~300 (at most 3000)
 t some text       type the rest of the line exactly. Write \n for Enter, \t for Tab, \\ for a backslash.
 z123456           look closer: move the sharp crop there and get a new image
 w                 wait for the screen to change (w 800 waits 800 ms)
@@ -27,7 +27,9 @@ until 123456      wait until the area around that point changes
 hit 123456654321 20 10   reflex: the box between the two points is a picture to look for. Up to 20 times within 10 seconds, the program clicks that picture wherever it appears, far faster than you can. Box it tightly. Use it for things that move or pop up. At most 120 seconds. Follow it with a plain w; you get a new image when it is over.
 p 1000            pause that many milliseconds, then go on with the next line without a new look. Pauses follow on from each other exactly, so p 1000 before each step gives a steady one-second beat.
 at 35             go on when the clock shows second 35 (at 35.5 works too). Use at and p to be exactly on time; the status text tells you the time now.
-off               stop the reflex
+when 123456654321 k space   a rule: every time something enters the box between the two points, do that action once, within a few hundredths of a second, without you. The action can be a click, double-click, right-click, drag or k line.
+once 123456654321 123456    a rule that runs one time: as soon as the box looks different from now, do that action. Then you get a new image.
+off               stop the reflex and all rules
 free              for the rest of this reply, do not check whether the screen changed under your targets. For drawing, games, and buttons that change the area around them.
 say text          tell the user something. Keep it short.
 mark 123456 text  point something out on the user's screen
@@ -43,6 +45,17 @@ HOW TO WORK
 - Before each action the program checks that the screen around your target still looks as it did in your image. If it changed, the program skips the rest of your reply and shows you the new screen. The status text tells you how many of your lines ran.
 - z, w, until, ask and done end your reply. Lines after them are ignored.
 - Your memory of old images is cleared from time to time. Anything you must remember, write in a note.
+
+RULES
+You need about half a second to react; a rule needs about a thirtieth. So for anything fast (a game, a moving line, a thing that flashes up) write rules, then w, and keep improving them.
+- You can have up to 8 rules at once. The first when or once line in a reply replaces all rules from your earlier replies, so to change one, write all of them again in one reply.
+- The rule fires when something reaches the first edge of the box, so that edge sets the timing. Let the box reach on from there for about half the free space between two things. A thin box is easily jumped over between two screen updates; one longer than the free space is never empty and fires only once.
+- Keep the box on plain background. It must not touch the ground line, a border, or the thing you control. What is already in the box and stays there is ignored.
+- Finish with a plain w, not w with a number. You then get an image when something new happens, such as the end of a game, and at least every 15 seconds. Use those images to check and improve your rules.
+- In many games a key held longer jumps higher or further: a tap gives the smallest jump. Try k space~200 if a tap is not enough.
+- Judge speed from the VIDEO pictures. If you were too late, move the box further away from the thing you control, towards where things come from; too early, closer.
+- Rules keep running while you look and think. The status text says how often each one fired. If things speed up, move the box so the rule fires earlier.
+- Use once for waiting: once around a progress bar or a status label, with the click that should follow.
 
 SAFETY
 - Before anything that sends a message, posts, deletes, pays, or cannot be undone, use ask and wait, unless the user's task told you to do exactly that. The program also stops some of these on its own and asks the user.

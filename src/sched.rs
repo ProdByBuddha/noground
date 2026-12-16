@@ -13,6 +13,9 @@ pub const GAP_MAX: Ms = 8000;
 pub const MURMUR: Ms = 4000;     // look at ordinary movement no more often than this
 pub const POKE: Ms = 15000;      // look again after this long even if nothing changed
 pub const DRAIN_MAX: Ms = 2000;  // an interrupted session must end its turn within this
+pub const RULE_MAX: Ms = 60000;  // rules stop if the model has not looked for this long
+pub const RULE_GAP: Ms = 2500;   // while rules are handling the screen, news is worth a look no more often than this
+pub const RULES: usize = 8;
 pub const SILENT_MAX: Ms = 20000; // a session that says nothing for this long is dead
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -25,7 +28,12 @@ pub enum St { Cold, Warming, Ready, Busy, Drain }
 pub struct Slot { pub st: St, pub epoch: u32, pub used: u32, pub since: Ms }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Act { pub id: u32, pub epoch: u32, pub action: Action, pub free: bool, pub reflex: bool }
+pub struct Act { pub id: u32, pub epoch: u32, pub action: Action, pub free: bool, pub reflex: bool, /// The rule that asked for this, or 0.
+    pub rule: u32 }
+
+/// Something the model said to do by itself when a part of the screen changes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Rule { pub id: u32, pub once: bool, pub act: Action, pub fired: u32 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Verdict { Allow, Confirm(String), Refuse(String) }
@@ -42,6 +50,7 @@ pub enum Event {
     Checked { act: u32, fresh: bool, verdict: Verdict },
     Done(u32),                                 // the actuator finished (or aborted) this action
     Reflex { epoch: u32, at: crate::grammar::P }, ReflexOver { epoch: u32, fired: u32 },
+    Fired { epoch: u32, rule: u32 }, RuleBad { rule: u32, why: String },
     Until, Tick,
 }
 
@@ -49,7 +58,7 @@ pub enum Event {
 pub enum Effect {
     Send { slot: usize, epoch: u32, status: String }, Interrupt(usize), Spawn(usize, String), Kill(usize),
     Check(Act), Inject(Act), AskConfirm(u32, String), Show(Action),
-    Arm { epoch: u32, action: Action }, Disarm, Look(crate::grammar::P), WatchUntil(crate::grammar::P, u16),
+    Arm { epoch: u32, action: Action }, Disarm, Rule(Act), DropRules, Look(crate::grammar::P), WatchUntil(crate::grammar::P, u16),
     Epoch(u32),                                // published to the actuator; anything older is void
     Halt(bool), Ask(String), Finished(String),
 }
@@ -73,17 +82,17 @@ impl Default for Cfg { fn default() -> Self { Cfg { warm_at: 30, retire_at: 40, 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct State {
     pub mode: Mode, pub epoch: u32, pub slots: [Slot; 2], pub active: usize, pub cfg: Cfg,
-    pub held: bool, pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub memory: Memory,
+    pub held: bool, pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub rules: Vec<Rule>, pub memory: Memory,
     drafted: Option<(String, bool)>, parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, news: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
-    next: Next, gap: Ms, got: u32, ran: u32, pending: Vec<String>, fresh_slot: bool, frame: u32,
+    next: Next, gap: Ms, got: u32, ran: u32, pending: Vec<String>, fresh_slot: bool, frame: u32, rules_from: u32,
 }
 
 impl State {
     pub fn new(cfg: Cfg) -> Self {
         let s = Slot { st: St::Cold, epoch: 0, used: 0, since: 0 };
-        State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, memory: Memory::default(),
+        State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, rules: vec![], memory: Memory::default(),
             held: false, drafted: None, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, news: false, changed_at: 0, acted_at: 0, sent_at: 0,
-            next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0 }
+            next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0, rules_from: 0 }
     }
 
     pub fn step(&mut self, ev: Event, now: Ms) -> Vec<Effect> {
@@ -101,6 +110,7 @@ impl State {
         self.queue.clear();
         self.parser.reset();
         if self.armed.take().is_some() { out.push(Effect::Disarm) }
+        if self.drop_rules(out) && why.is_some() { self.pending.push("your rules were switched off; write them again if you still need them".into()) }
         // An injection already handed to the actuator stays in `exec` until it reports back: it may be releasing a button.
         if !matches!(self.exec, Some((_, Phase::Injecting))) { self.exec = None }
         self.pending.extend(why);
@@ -190,22 +200,41 @@ impl State {
             Done(id) => if matches!(&self.exec, Some((a, Phase::Injecting)) if a.id == id) {
                 let (a, _) = self.exec.take().unwrap();
                 if a.epoch == self.epoch && !a.reflex { self.ran += 1; self.acted = true; self.gap = GAP_MIN; self.log(&a.action) }
-                self.acted_at = now;
+                if a.rule == 0 { self.acted_at = now }
+                if a.epoch == self.epoch { if let Some(i) = self.rules.iter().position(|r| r.id == a.rule && r.once) {
+                    self.rules.remove(i);
+                    self.pending.push(format!("rule done: {}", a.action.encode()));
+                    self.next = Next::Now;
+                } }
             },
             Reflex { epoch, at } => if self.mode == Mode::Run && self.armed == Some(epoch) && epoch == self.epoch && self.exec.is_none() && self.queue.is_empty() {
                 let a = self.act(Action::Click(at, 1), true);
                 out.push(Effect::Check(a.clone()));
                 self.exec = Some((a, Phase::Checking));
             },
+            // A rule may act only between the model's own lines, and only if it is still switched on.
+            Fired { epoch, rule } => if self.mode == Mode::Run && epoch == self.epoch && !self.held && self.exec.is_none() && self.queue.is_empty() {
+                if let Some(r) = self.rules.iter_mut().find(|r| r.id == rule) {
+                    r.fired += 1;
+                    let action = r.act.clone();
+                    let mut a = self.act(action, true); a.rule = rule;
+                    out.push(Effect::Check(a.clone()));
+                    self.exec = Some((a, Phase::Checking));
+                }
+            },
+            RuleBad { rule, why } => if let Some(i) = self.rules.iter().position(|r| r.id == rule) { self.rules.remove(i); self.pending.push(format!("a rule could not be used: {why}")); self.next = Next::Now },
             ReflexOver { epoch, fired } => if self.armed == Some(epoch) { self.armed = None; self.pending.push(format!("reflex over: fired {fired}")); self.next = Next::Now },
             Until => if matches!(self.next, Next::Until(_)) { self.next = Next::Now },
-            Tick => for i in 0..2 {
+            Tick => { if now.saturating_sub(self.sent_at) > RULE_MAX && self.drop_rules(out) { self.pending.push("your rules stopped: too long since your last look".into()); self.next = Next::Now }
+              for i in 0..2 {
                 let s = &self.slots[i];
                 let age = now.saturating_sub(s.since);
                 if (s.st == St::Drain && age > DRAIN_MAX) || (matches!(s.st, St::Busy | St::Warming) && age > SILENT_MAX) { out.push(Effect::Kill(i)); self.lost(i, now, out) }
-            },
+            } },
         }
     }
+
+    fn drop_rules(&mut self, out: &mut Vec<Effect>) -> bool { let any = !self.rules.is_empty(); if any { self.rules.clear(); out.push(Effect::DropRules) } any }
 
     fn lost(&mut self, i: usize, now: Ms, out: &mut Vec<Effect>) {
         let live = self.slots[i].st == St::Busy && self.slots[i].epoch == self.epoch;
@@ -216,7 +245,7 @@ impl State {
 
     fn act(&mut self, action: Action, reflex: bool) -> Act {
         self.next_id += 1;
-        Act { id: self.next_id, epoch: self.epoch, action, free: self.free || reflex, reflex }
+        Act { id: self.next_id, epoch: self.epoch, action, free: self.free || reflex, reflex, rule: 0 }
     }
 
     fn take(&mut self, slot: usize, lines: Vec<Line>, now: Ms, out: &mut Vec<Effect>) {
@@ -256,8 +285,13 @@ impl State {
                 Action::Wait(Some(n)) => self.next = Next::At(now + n as Ms),
                 Action::Until(p, n) => { out.push(Effect::WatchUntil(p, n)); self.next = Next::Until(now + n as Ms) }
                 Action::Ask(t) => { self.memory.recent.push_back(format!("ask {t}")); self.mode = Mode::Ask; out.push(Effect::Ask(t)) }
-                Action::Done(t) => { self.mode = Mode::Idle; self.queue.clear(); if self.armed.take().is_some() { out.push(Effect::Disarm) } out.push(Effect::Finished(t)) }
-                Action::Off => if self.armed.take().is_some() { out.push(Effect::Disarm) },
+                Action::Done(t) => { self.mode = Mode::Idle; self.queue.clear(); self.drop_rules(out); if self.armed.take().is_some() { out.push(Effect::Disarm) } out.push(Effect::Finished(t)) }
+                Action::Off => { self.drop_rules(out); if self.armed.take().is_some() { out.push(Effect::Disarm) } }
+                // The first rule in a reply replaces the rules from earlier replies, so tuning them is one step.
+                Action::When { once, act, .. } => {
+                    if self.rules_from != self.frame { self.drop_rules(out); self.rules_from = self.frame }
+                    if self.rules.len() < RULES { self.log(&a.action); self.rules.push(Rule { id: a.id, once, act: *act, fired: 0 }); out.push(Effect::Rule(a)) }
+                }
                 Action::Note(t) => self.memory.notes.push(t),
                 h @ Action::Hit { .. } => { self.log(&h); self.armed = Some(self.epoch); out.push(Effect::Arm { epoch: self.epoch, action: h }) }
                 a => out.push(Effect::Show(a)),
@@ -280,6 +314,7 @@ impl State {
         self.frame += 1;
         let mut st = format!("f{}", self.frame);
         if self.got > 0 && !self.pending.iter().any(|p| p.starts_with("did ")) { st += &format!(" did {}/{}", self.ran, self.got) }
+        if !self.rules.is_empty() { st += &format!("\nrules on: {}", self.rules.iter().map(|r| format!("{} fired {}", r.act.encode(), r.fired)).collect::<Vec<_>>().join(", ")) }
         let whole = self.fresh_slot || self.cfg.stateless;
         for p in self.pending.drain(..) { if !(whole && p.starts_with("TASK: ")) { st += "\n"; st += &p } }
         if whole { st = format!("{}\n{st}", self.handoff()) }
@@ -314,7 +349,7 @@ impl State {
             Next::Now => true,
             Next::Settle => quiet,
             // Small or ordinary movement can wait a few seconds; news cannot. Constant movement elsewhere must not hold news back.
-            Next::Change => self.news && now.saturating_sub(self.sent_at) >= GAP_MIN || quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap.max(MURMUR) || now.saturating_sub(self.sent_at) >= POKE,
+            Next::Change => self.news && now.saturating_sub(self.sent_at) >= (if self.rules.is_empty() { GAP_MIN } else { RULE_GAP }) || quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap.max(MURMUR) || now.saturating_sub(self.sent_at) >= POKE,
             Next::At(t) | Next::Until(t) => now >= t,
         }
     }

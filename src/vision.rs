@@ -372,3 +372,58 @@ fn settle(a: &Frame, p: Pt, b: &Frame, q: Pt, half: isize, slack: isize) -> Opti
     } }
     (best.0 <= 1500).then(|| Pt { x: q.x + best.1 as f64, y: q.y + best.2 as f64 })
 }
+
+/// Watches one box of the screen for a rule. Two ways:
+/// - repeated: fires each time something enters the box, and again only after it has left;
+/// - once: fires when the box looks different from how it did in the picture.
+pub struct Trigger { r: Rect, once: bool, basis: Vec<[u8; 3]>, size: (usize, usize), dom: [u8; 3], ring: [u8; 3], still: Vec<bool>, on: bool, empty: u8 }
+const INK: i32 = 60;      // how different a pixel must be from the background to count as something
+const ENTER: f64 = 0.02;  // share of the box that must be filled to fire
+const LEFT_: f64 = 0.01;  // ...and below which it counts as empty again
+
+fn differ(a: [u8; 3], b: [u8; 3]) -> bool { (0..3).any(|i| (a[i] as i32 - b[i] as i32).abs() > INK) }
+fn samples(f: &Frame, r: Rect) -> Vec<[u8; 3]> {
+    let (sx, sy) = ((r.w / 96).max(1), (r.h / 96).max(1));
+    (r.y..r.y + r.h).step_by(sy).flat_map(|y| (r.x..r.x + r.w).step_by(sx).map(move |x| (x, y))).map(|(x, y)| f.at(x, y)).collect()
+}
+/// The most common colour.
+fn main_colour(v: impl Iterator<Item = [u8; 3]>) -> [u8; 3] {
+    let mut n = vec![(0u32, [0u32; 3]); 4096];
+    for p in v { let b = &mut n[(p[0] as usize >> 4) << 8 | (p[1] as usize >> 4) << 4 | p[2] as usize >> 4]; b.0 += 1; for i in 0..3 { b.1[i] += p[i] as u32 } }
+    let b = n.iter().max_by_key(|b| b.0).unwrap(); if b.0 == 0 { [0; 3] } else { b.1.map(|c| (c / b.0) as u8) }
+}
+
+impl Trigger {
+    pub fn new(f: &Frame, r: Rect, once: bool) -> Option<Trigger> {
+        if r.w < 3 || r.h < 3 || r.x + r.w > f.w || r.y + r.h > f.h { return None }
+        let basis = samples(f, r); let dom = main_colour(basis.iter().copied());
+        let still = basis.iter().map(|p| differ(*p, dom)).collect();
+        Some(Trigger { r, once, size: (f.w, f.h), dom, ring: Self::around(f, r), still, basis, on: false, empty: 0 })
+    }
+    /// The main colour of a wide area around the box, so that one large thing passing through is never taken for the background.
+    fn around(f: &Frame, r: Rect) -> [u8; 3] {
+        let m = (r.w.max(r.h) * 3).max(f.h / 4);
+        let (x, y, x2, y2) = (r.x.saturating_sub(m), r.y.saturating_sub(m), (r.x + r.w + m).min(f.w), (r.y + r.h + m).min(f.h));
+        let (sx, sy) = (((x2 - x) / 60).max(1), ((y2 - y) / 60).max(1));
+        main_colour((y..y2).step_by(sy).flat_map(|j| (x..x2).step_by(sx).map(move |i| f.at(i, j))))
+    }
+    pub fn state(&self) -> String { format!("on {} background {:?} around {:?} scenery {}", self.on, self.dom, self.ring, self.still.iter().filter(|s| **s).count()) }
+    pub fn step(&mut self, f: &Frame) -> bool {
+        if (f.w, f.h) != self.size { return false }
+        let v = samples(f, self.r); let n = v.len() as f64;
+        if self.once {
+            let share = v.iter().zip(&self.basis).filter(|(a, b)| differ(**a, **b)).count() as f64 / n;
+            return share >= ENTER && !std::mem::replace(&mut self.on, true);
+        }
+        // The whole area changed colour (day to night, a theme switch): that is a new background, not a visitor.
+        let ring = Self::around(f, self.r);
+        if ring != self.ring { if !differ(self.dom, self.ring) { self.dom = ring } self.ring = ring }
+        let mut new = 0;
+        for (p, s) in v.iter().zip(&mut self.still) { let ink = differ(*p, self.dom); if ink && !*s { new += 1 } *s &= ink } // what was always there is scenery
+        let share = new as f64 / n;
+        // Two empty pictures in a row: a half-drawn one must not make the same thing count twice.
+        self.empty = if share < LEFT_ { (self.empty + 1).min(2) } else { 0 };
+        if self.empty == 2 { self.on = false }
+        share >= ENTER && !std::mem::replace(&mut self.on, true)
+    }
+}

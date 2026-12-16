@@ -4,9 +4,9 @@ use std::collections::{HashSet, VecDeque};
 
 /// What the outside world knows. It only produces events that could really happen, plus late ones for dead actions.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, talking: bool, warm: [bool; 2], last: u32 }
+struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, talking: bool, warm: [bool; 2], last: u32, rules: Vec<(u32, bool, Action)>, spent: Vec<u32>, looked: Ms }
 
-const REPLIES: &[&[u8]] = &[b"100100\n200200\n", b"r300300\n100100", b"free\n100100\n", b"hit 100100200200 2 5\n", b"w\n100100\n", b"nope\n100100\n", b"ask ok\n", b"done\n", b"I will click it.\n100100\n"];
+const REPLIES: &[&[u8]] = &[b"100100\n200200\n", b"r300300\n100100", b"free\n100100\n", b"hit 100100200200 2 5\n", b"w\n100100\n", b"nope\n100100\n", b"ask ok\n", b"done\n", b"I will click it.\n100100\n", b"when 100100200200 k a\nonce 100100200200 300300\n", b"off\n"];
 const GATED: P = P { x: 300, y: 300 };
 
 fn events(w: &World) -> Vec<(String, E, World)> {
@@ -45,6 +45,8 @@ fn events(w: &World) -> Vec<(String, E, World)> {
     for &id in &w.asked { add(format!("yes{id}"), E::Yes(id), &move |w| w.yes.push(id)); add(format!("no{id}"), E::No(id), &|_| {}) }
     if let Mode::Confirm(id) = w.s.mode { add("wrong yes".into(), E::Yes(id + 1000), &|_| {}) }
     if let Some(e) = w.s.armed { add("reflex".into(), E::Reflex { epoch: e, at: P { x: 1, y: 1 } }, &|_| {}); add("over".into(), E::ReflexOver { epoch: e, fired: 1 }, &|_| {}) }
+    for &(id, ..) in &w.rules { for back in [0, 1] { if w.s.epoch > back { add(format!("rule{id}-{back}"), E::Fired { epoch: w.s.epoch - back, rule: id }, &|_| {}) } } add(format!("rulebad{id}"), E::RuleBad { rule: id, why: "x".into() }, &move |w| w.rules.retain(|r| r.0 != id)) }
+    for &id in &w.spent { add(format!("spent rule{id}"), E::Fired { epoch: w.s.epoch, rule: id }, &|_| {}) }
     if w.s.epoch > 1 { add("late reflex".into(), E::Reflex { epoch: w.s.epoch - 1, at: P { x: 1, y: 1 } }, &|_| {}) }
     v
 }
@@ -65,6 +67,15 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
         }
         if w.talking && matches!(f, F::Inject(_) | F::Check(_) | F::Arm { .. } | F::Finished(_) | F::AskConfirm(..)) { return Err(format!("I19 acted while the user was still talking: {f:?}")) }
         match f {
+            F::Rule(a) => { let Action::When { once, act, .. } = a.action else { return Err("not a rule".into()) }; w.rules.push((a.id, once, *act)) }
+            F::DropRules => { let ids: Vec<u32> = w.rules.iter().map(|r| r.0).collect(); w.rules.clear(); w.spent = ids.into_iter().take(1).collect() }
+            F::Check(a) if a.rule > 0 => {
+                let Some(i) = w.rules.iter().position(|r| r.0 == a.rule) else { return Err("I20 a rule acted after it was switched off".into()) };
+                if w.rules[i].2 != a.action { return Err("I21 a rule did something the model did not write".into()) }
+                if w.rules[i].1 { w.rules.remove(i); w.spent = vec![a.rule] }
+                if a.epoch != w.s.epoch { return Err("checked a stale action".into()) }
+                w.checks.push((a.id, a.action.point() == Some(GATED), a.free))
+            }
             F::Check(a) => { if a.reflex && armed != Some(w.s.epoch) { return Err("I10 a reflex fired while switched off".into()) } if a.epoch != w.s.epoch { return Err("checked a stale action".into()) } w.checks.push((a.id, a.action.point() == Some(GATED), a.free)) }
             F::Inject(a) => {
                 if a.epoch != w.s.epoch { return Err("I1 injected a stale action".into()) }
@@ -78,7 +89,7 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
             F::Send { slot, epoch, .. } => {
                 if epoch != w.s.epoch || w.sent[slot].is_some() { return Err("sent a turn to a session that is still answering".into()) }
                 if !w.inject.is_empty() { return Err("looked at the screen in the middle of an action".into()) }
-                w.sent[slot] = Some((u32::MAX, 0));
+                w.sent[slot] = Some((u32::MAX, 0)); w.looked = w.now;
             }
             F::Spawn(i, _) => w.warm[i] = true,
             F::Kill(i) => { w.sent[i] = None; w.warm[i] = false }
@@ -86,6 +97,10 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
         }
     }
     if w.s.armed.is_some_and(|e| e != w.s.epoch) { return Err("I10 a reflex outlived its epoch".into()) }
+    if (w.halted || w.held || w.s.mode == Mode::Idle) && (!w.rules.is_empty() || !w.s.rules.is_empty()) { return Err("I20 a rule is still on when nothing may act".into()) }
+    if !w.rules.is_empty() && w.now - w.looked > RULE_MAX { return Err("I22 a rule ran for over a minute without the model looking".into()) }
+    if w.s.rules.iter().any(|r| !w.rules.iter().any(|x| x.0 == r.id) && !matches!(&w.s.exec, Some((a, _)) if a.rule == r.id)) { return Err("I20 rules and engine disagree".into()) }
+    if w.rules.iter().any(|r| !w.s.rules.iter().any(|x| x.id == r.0)) { return Err("I20 a forgotten rule is still being watched".into()) }
     if w.halted && (w.s.armed.is_some() || !w.s.queue.is_empty()) { return Err("I5 something is still armed after stop".into()) }
     if w.s.queue.iter().any(|a| a.epoch != w.s.epoch) { return Err("I1 stale action left in the queue".into()) }
     if w.s.can_send(w.now) { return Err("I13 a turn is due and nobody sent it".into()) }
@@ -99,7 +114,7 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
 
 fn start() -> World {
     let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, gap_max: GAP_MAX, stateless: false };
-    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0 }
+    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0, rules: vec![], spent: vec![], looked: 0 }
 }
 
 #[test] fn every_order_of_events_is_safe() {
