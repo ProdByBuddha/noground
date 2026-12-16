@@ -92,7 +92,7 @@ Apple's two recordings ran at the same time, which may have cost it some accurac
 
 ## Knowing when to look (December 16, 2026)
 
-noground now learns what normally moves in each part of the screen and the camera picture, and ignores it. On made-up clips (42 for testing, tuned on 28 others) the old rule sent 12.6 needless looks per 10 s of ordinary movement and the new one 0.23. Both caught all 24 events, and the new one pointed at the right place in 24 of 24 against 12 of 24.
+noground now learns what normally moves in each part of the screen and the camera picture, and ignores it. On made-up clips (42 for testing, tuned on 28 others) the old rule sent 12.6 needless looks per 10 s of ordinary movement and the new one 0.23. Both caught all 24 events, and the new one pointed at the right place in 24 of 24 against 12 of 24. Real footage is harder; see "Knowing when to look, on real footage" below.
 
 Live, with the hand-sign camera feed: all four signs named in two runs out of two, with 14 and 16 looks. Before, it took 22. A first version used 8 looks but missed a sign; `tests/watch.rs` keeps that from coming back.
 
@@ -135,4 +135,19 @@ In run 1 Claude wrote a rule for jumping after its first crash, moved it as the 
 
 **The dinosaur game again**, five alternating runs of 120 s each: best scores of 238, 1,101, 428, 302 and 581 for 0.3.0 and 700, 476, 591, 400 and 666 for 0.3.1. The difference is within luck.
 
-**The background learning in "Knowing when to look" is weaker on real video than on made-up clips.** On meeting recordings of 13 people (AMI corpus), catching 70% of movements and gestures took about 17 needless looks per quiet minute (95% range 11 to 34). Work on a better one is under way.
+## Knowing when to look, on real footage (December 16, 2026)
+
+The clips in "Knowing when to look" were made up. This is the same method with the same settings on real recordings that were not used to tune it: 8 apps and websites (127 changes, 13.5 quiet minutes), and 23 people and rooms from the AMI and MEVA recordings (193 events such as sitting down, entering or picking something up, 94 quiet minutes). The comparison is a plain timer that looks equally often.
+
+| | looks per quiet minute | caught | caught within 1 s |
+|---|---|---|---|
+| Screens: noground | 12.6 | 84% | 74% |
+| Screens: timer, every 5 s | 12.1 | 51% | 21% |
+| People: noground | 40.1 | 93% | 80% |
+| People: timer, every 1.5 s | 40.1 | 100% | 68% |
+
+"Caught" means a look from 0.5 s before to 2 s after the change began.
+
+**On screens it is much better than a timer. On people it is not:** it reacts a little sooner, but it looks just as often, and a timer misses less. It is also weak on short result text (42% caught) and small pop-up notices (62%). Other settings gave fewer looks only by missing more, so the settings have not changed. These numbers come from a Python copy of the method, which leaves out two small shortcuts in the Rust version.
+
+An earlier version of this page gave 17 looks per quiet minute for 70% of movements and gestures. That number is withdrawn: about half of the missed hand movements could not be seen from that camera.
