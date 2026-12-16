@@ -5,6 +5,7 @@ import ScreenCaptureKit
 import AVFoundation
 import Speech
 import ApplicationServices
+import Vision
 
 typealias FrameFn = @convention(c) (UnsafePointer<UInt8>, Int32, Int32, Int32) -> Void
 typealias UserFn = @convention(c) (Int32) -> Void
@@ -209,8 +210,8 @@ final class Overlay: NSObject, NSTextFieldDelegate {
 final class Voice {
     static let me = Voice()
     let engine = AVAudioEngine(), rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-    var req: SFSpeechAudioBufferRecognitionRequest?, task: SFSpeechRecognitionTask?, heard = "", changed = 0.0, free = false, running = false, round = 0, timer: Timer?, used = "" // `used`: the part of `heard` already acted on
-    let pause = 0.8 // seconds without a new word that count as "finished talking"
+    var req: SFSpeechAudioBufferRecognitionRequest?, task: SFSpeechRecognitionTask?, heard = "", changed = 0.0, free = false, running = false, round = 0, timer: Timer?, drafted = "", used = "" // `used`: the part of `heard` already acted on
+    let early = 0.45, pause = 0.8 // seconds without a new word before Claude starts thinking, and seconds without a new word that count as "finished talking"
     var now: Double { ProcessInfo.processInfo.systemUptime }
 
     /// "stop", "please stop", "stop it": up to three words, one of them stop. Longer sentences are instructions ("stop at the second one").
@@ -248,7 +249,13 @@ final class Voice {
             engine.prepare(); do { try engine.start() } catch { fputs("microphone failed: \(error)\n", stderr); running = false; return }
         }
         Overlay.me.show(["caption": free ? "Listening. Just talk." : "Listening"])
-        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in if self.free, !self.fresh.isEmpty, self.now - self.changed > self.pause { self.commit() } }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in 
+            guard self.free, !self.fresh.isEmpty else { return }
+            let quiet = self.now - self.changed
+            if quiet > self.pause { self.commit() }
+            // Short phrases may be answers or commands ("yes", "stop"), so those wait for the full pause.
+            else if quiet > self.early, self.drafted != self.fresh, self.fresh.split(separator: " ").count >= 3, Watcher.me.confirm == nil { self.drafted = self.fresh; Host.me.say("draft \(self.fresh)") }
+         }
     }
     private func newRound() {
         round += 1; heard = ""; used = ""; changed = now; task?.cancel()
@@ -271,7 +278,10 @@ final class Voice {
         let kept = !b.isEmpty && a.count >= b.count && same * 2 >= b.count // a few corrected words still count as the same text
         return (kept ? a.dropFirst(b.count) : a[...]).joined(separator: " ")
     }
-    private func commit() { let h = fresh; used = heard; Voice.command(h); if heard.count > 1500 { newRound() } }
+    private func commit() {
+        let h = fresh; used = heard
+        if h == drafted { fputs("heard: \(h)\n", stderr); Overlay.me.show(["caption": "\u{201C}\(h)\u{201D}"]); Host.me.say("commit") } else { Voice.command(h) }
+        drafted = ""; if heard.count > 1500 { newRound() } }
     private func stop() { guard running else { return }; running = false; timer?.invalidate(); engine.inputNode.removeTap(onBus: 0); engine.stop(); round += 1; req?.endAudio(); req = nil; task?.cancel(); task = nil }
     /// The talk key was released: give the recognizer a moment to finish the last word.
     func end() { guard running, !free else { return }; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { let h = self.fresh; self.stop(); Voice.command(h) } }
@@ -282,6 +292,7 @@ final class Voice {
     Host.me.onFrame = f; Host.me.onUser = u; Host.me.onText = t; Host.me.recordPath = String(cString: rec)
     NSApplication.shared.setActivationPolicy(.accessory)
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.08)
+    warmReader()
     Host.me.start()
 }
 @_cdecl("ng_loop") public func ng_loop() { NSApp.run() }
@@ -338,6 +349,32 @@ func labels(_ e: AXUIElement) -> [String] { [kAXTitleAttribute, kAXDescriptionAt
 }
 
 @_cdecl("ng_hands_free") public func ng_hands_free() { DispatchQueue.main.async { if !Voice.me.free { Voice.me.toggleFree() } } }
+// macOS prepares its text recognizer the first time a program uses it, which can take a minute. That happens here, out of the way.
+var readerReady = false
+func warmReader() { Thread.detachNewThread {
+    let c = CGContext(data: nil, width: 200, height: 60, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    let r = VNRecognizeTextRequest(); r.recognitionLevel = .accurate; r.usesLanguageCorrection = false
+    try? VNImageRequestHandler(cgImage: c.makeImage()!).perform([r]); readerReady = true
+} }
+/// Reads the words on a picture of the screen, on this Mac. Gives [text, x, y, width, height, line] for each word, in pixels.
+@_cdecl("ng_read") public func ng_read(_ p: UnsafePointer<UInt8>, _ w: Int32, _ h: Int32, _ out: UnsafeMutablePointer<CChar>, _ len: Int32) {
+    out.pointee = 0
+    guard readerReady else { return }
+    let W = Int(w), H = Int(h)
+    guard let data = CGDataProvider(dataInfo: nil, data: p, size: W*H*4, releaseData: { _, _, _ in }),
+          let im = CGImage(width: W, height: H, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: W*4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), provider: data, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return }
+    let r = VNRecognizeTextRequest(); r.recognitionLevel = .accurate; r.usesLanguageCorrection = false; r.minimumTextHeight = Float(12 / Double(H)) // nothing smaller than 6 points
+    try? VNImageRequestHandler(cgImage: im).perform([r])
+    var v: [[Any]] = []
+    for (n, o) in (r.results ?? []).enumerated() {
+        guard let c = o.topCandidates(1).first else { continue }
+        c.string.enumerateSubstrings(in: c.string.startIndex..., options: .byWords) { s, range, _, _ in
+            guard let s, let b = try? c.boundingBox(for: range)?.boundingBox else { return }
+            v.append([s, b.minX * Double(W), (1 - b.maxY) * Double(H), b.width * Double(W), b.height * Double(H), n])
+        }
+    }
+    if let j = try? JSONSerialization.data(withJSONObject: v), let t = String(data: j, encoding: .utf8) { _ = t.withCString { strlcpy(out, $0, Int(len)) } }
+}
 // For tests only: an event without our tag, exactly as if the user had made it. 0 = move the mouse, 1 = Enter, 2 = Escape twice, 3 = Escape once.
 @_cdecl("ng_fake_user") public func ng_fake_user(_ k: Int32) {
     func key(_ c: CGKeyCode) { for d in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: d)?.post(tap: .cghidEventTap); usleep(20000) } }

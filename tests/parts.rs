@@ -183,3 +183,23 @@ fn act(s: &str) -> Action { match Parser::default().feed(format!("{s}\n").as_byt
     assert!(!normal && t.lines().count() < 590);
     assert_eq!(run(&mut s, "Write 777", false), ("777".into(), true));
 }
+
+#[test] fn named_targets_are_exact_or_nothing() {
+    use noground::text::*;
+    let line = |n: u32, y: f64, s: &str| -> Vec<Word> { let mut x = 100.0; s.split(' ').map(|w| { let q = Word { s: w.into(), x, y, w: w.len() as f64 * 10.0, h: 20.0, line: n }; x += q.w + 8.0; q }).collect() };
+    let page: Vec<Word> = [line(0, 10.0, "File Edit View"), line(1, 50.0, "Export"), line(2, 90.0, "Export as PDF…"), line(3, 130.0, "Don’t Save"), line(4, 170.0, "Delete"), line(5, 210.0, "Delete")].concat();
+    assert_eq!(locate(&page, "Export"), Found::One(130.0, 60.0), "the line that says exactly this, not the longer one");
+    assert!(matches!(locate(&page, "export as pdf"), Found::One(_, y) if y == 100.0));
+    assert!(matches!(locate(&page, "Edit"), Found::One(x, _) if x == 168.0), "one word inside a menu bar");
+    assert!(matches!(locate(&page, "Don't Save"), Found::One(..)));
+    assert_eq!(locate(&page, "Delete"), Found::Many(2));
+    for s in ["Expo", "Save", "Open", "…", ""] { assert!(!matches!(locate(&page, s), Found::Many(_)), "{s}") }
+    for s in ["Expo", "Open", "…", ""] { assert_eq!(locate(&page, s), Found::None, "{s}") }
+}
+
+#[test] fn the_changed_area_is_found_and_cut_out() {
+    let a = Img::new(800, 600, BG); let mut b = Img::new(800, 600, BG); b.rect(300, 200, 100, 50, ORANGE);
+    let (a, b) = (a.frame(0), b.frame(1)); let r = changed_area(&a, &b, 10).unwrap();
+    assert!(r.x <= 300 && r.y <= 200 && r.x + r.w >= 400 && r.y + r.h >= 250 && r.w < 130 && r.h < 80, "{r:?}");
+    assert_eq!(cut(&b, r).at(310 - r.x, 210 - r.y), ORANGE); assert_eq!(changed_area(&a, &a, 10), None);
+}

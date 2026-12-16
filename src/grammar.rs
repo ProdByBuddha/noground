@@ -12,6 +12,8 @@ pub struct Chord { pub cmd: bool, pub ctrl: bool, pub alt: bool, pub shift: bool
 pub enum Action {
     Click(P, u16), Double(P), Right(P), Move(P), Drag(Vec<P>), Scroll(P, i32, i32),
     Keys(Vec<Chord>), Type(String),
+    /// Click, or just wait for, the thing with this text on it. It may not be on the screen yet.
+    Name(String), See(String),
     Look(P), Wait(Option<u16>), Until(P, u16), Ask(String), Done(String),
     Hit { a: P, b: P, max: u16, secs: u16 }, Off, Free,
     Say(String), Mark(P, String), Box(P, P, String), Note(String),
@@ -22,7 +24,7 @@ impl Action {
     pub fn yields(&self) -> bool { matches!(self, Action::Look(_) | Action::Wait(_) | Action::Until(..) | Action::Ask(_) | Action::Done(_)) }
     /// Reaches the computer as mouse or keyboard input.
     pub fn is_input(&self) -> bool {
-        matches!(self, Action::Click(..) | Action::Double(_) | Action::Right(_) | Action::Move(_) | Action::Drag(_) | Action::Scroll(..) | Action::Keys(_) | Action::Type(_))
+        matches!(self, Action::Click(..) | Action::Double(_) | Action::Right(_) | Action::Move(_) | Action::Drag(_) | Action::Scroll(..) | Action::Keys(_) | Action::Type(_) | Action::Name(_) | Action::See(_))
     }
     pub fn point(&self) -> Option<P> {
         match self {
@@ -59,6 +61,8 @@ impl Action {
                 s
             }).collect::<Vec<_>>().join(" ")),
             Action::Type(t) => format!("t {}", escape(t)),
+            Action::Name(t) => format!("c {}", escape(t)),
+            Action::See(t) => format!("see {}", escape(t)),
             Action::Look(a) => format!("z{}", p(a)),
             Action::Wait(None) => "w".into(),
             Action::Wait(Some(n)) => format!("w {n}"),
@@ -117,7 +121,7 @@ fn is_prose(b: &[u8]) -> bool {
     let Ok(s) = std::str::from_utf8(b) else { return false };
     s.starts_with(|c: char| c.is_ascii_uppercase()) && s.split_whitespace().count() >= 3 && !s.split_whitespace().next().is_some_and(|w| VERBS.contains(&w.to_lowercase().as_str()))
 }
-const VERBS: &[&str] = &["t", "k", "w", "d", "r", "m", "g", "s", "z", "until", "hit", "off", "free", "say", "mark", "box", "ask", "note", "done"];
+const VERBS: &[&str] = &["t", "k", "w", "c", "see", "d", "r", "m", "g", "s", "z", "until", "hit", "off", "free", "say", "mark", "box", "ask", "note", "done"];
 
 fn digits3(s: &str) -> Option<(u16, &str)> {
     let h = s.get(..3)?;
@@ -151,6 +155,8 @@ fn parse(s: &str) -> Option<Action> {
         ("free", None) => return Some(Free),
         ("done", r) => return unescape(r.unwrap_or("")).map(Done),
         ("t", Some(t)) if !t.is_empty() => return unescape(t).map(Type),
+        ("c", Some(t)) => return unescape(t).filter(|t| !t.trim().is_empty() && t.chars().count() <= 80).map(Name),
+        ("see", Some(t)) => return unescape(t).filter(|t| !t.trim().is_empty() && t.chars().count() <= 80).map(See),
         ("say", Some(t)) => return unescape(t).map(Say),
         ("ask", Some(t)) => return unescape(t).map(Ask),
         ("note", Some(t)) => return unescape(t).map(Note),

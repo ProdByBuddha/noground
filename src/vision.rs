@@ -155,6 +155,21 @@ pub fn material_change(a: &Frame, b: &Frame) -> bool {
     diff * 3000 > n
 }
 
+/// The area that differs between two frames, with some room around it. None if nothing does, or if the sizes differ.
+pub fn changed_area(a: &Frame, b: &Frame, room: usize) -> Option<Rect> {
+    if (a.w, a.h) != (b.w, b.h) || Arc::ptr_eq(&a.px, &b.px) { return None }
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    for y in (2..a.h).step_by(5) { for x in (2..a.w).step_by(5) { if differs(a.at(x, y), b.at(x, y), 20) { x0 = x0.min(x); x1 = x1.max(x); y0 = y0.min(y); y1 = y1.max(y) } } }
+    if x0 == usize::MAX { return None }
+    let (x0, y0) = (x0.saturating_sub(room), y0.saturating_sub(room));
+    Some(Rect { x: x0, y: y0, w: (x1 + room).min(a.w) - x0, h: (y1 + room).min(a.h) - y0 })
+}
+pub fn cut(f: &Frame, r: Rect) -> Frame {
+    let mut px = Vec::with_capacity(r.w * r.h * 4);
+    for y in r.y..r.y + r.h { px.extend_from_slice(&f.px[(y * f.w + r.x) * 4..(y * f.w + r.x + r.w) * 4]) }
+    Frame { w: r.w, h: r.h, t: f.t, px: Arc::new(px) }
+}
+
 /// Is the square around `p` the same in both frames? `half` is half its side, in native pixels.
 pub fn patch_same(a: &Frame, b: &Frame, p: Pt, half: usize) -> bool {
     if (a.w, a.h) != (b.w, b.h) { return false }

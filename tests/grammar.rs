@@ -11,7 +11,7 @@ fn one(s: &str) -> Line { let v = all(s.as_bytes()); assert_eq!(v.len(), 1, "{s}
         ("d001002", Double(p(1, 2))), ("r001002", Right(p(1, 2))), ("m001002", Move(p(1, 2))), ("z640120", Look(p(640, 120))),
         ("g100200300200", Drag(vec![p(100, 200), p(300, 200)])), ("s123456+3", Scroll(p(123, 456), 3, 0)), ("s123456-3+2", Scroll(p(123, 456), -3, 2)),
         ("t hi there", Type("hi there".into())), ("t  x", Type(" x".into())), (r"t k cmd+q\nC:\\new", Type("k cmd+q\nC:\\new".into())),
-        ("w", Wait(None)), ("w 800", Wait(Some(800))), ("w 25000", Wait(Some(25000))), ("w 999999", Wait(Some(60000))), ("until 123456 20000", Until(p(123, 456), 20000)), ("until 123456", Until(p(123, 456), 5000)), ("until 123456 900", Until(p(123, 456), 900)),
+        ("c Export as PDF", Name("Export as PDF".into())), ("see Done", See("Done".into())), ("w", Wait(None)), ("w 800", Wait(Some(800))), ("w 25000", Wait(Some(25000))), ("w 999999", Wait(Some(60000))), ("until 123456 20000", Until(p(123, 456), 20000)), ("until 123456", Until(p(123, 456), 5000)), ("until 123456 900", Until(p(123, 456), 900)),
         ("hit 300200340240 50 20", Hit { a: p(300, 200), b: p(340, 240), max: 50, secs: 20 }), ("hit 300200340240", Hit { a: p(300, 200), b: p(340, 240), max: 20, secs: 10 }),
         ("off", Off), ("free", Free), ("say hi", Say("hi".into())), ("mark 612388 Send", Mark(p(612, 388), "Send".into())),
         ("box 001002003004 x", Box(p(1, 2), p(3, 4), "x".into())), ("ask ok?", Ask("ok?".into())), ("note n", Note("n".into())), ("done", Done("".into())), ("done all", Done("all".into())),
@@ -20,7 +20,7 @@ fn one(s: &str) -> Line { let v = all(s.as_bytes()); assert_eq!(v.len(), 1, "{s}
     assert_eq!((k.len(), k[0].cmd, k[0].shift, k[0].key.as_str(), k[2].times, k[3].key.as_str()), (4, true, true, "s", 3, "\\"));
 }
 #[test] fn bad_lines_are_refused() {
-    for s in ["clck 123456", "12345", "1234567", "123456*0", "123456*51", "t", "t ", r"t \x", r"t end\", "k", "k hyper+x", "k cmd+", "g123456", "s123456", "s123456+", "s123456+99999", "hit 300200100100", "w x", "free now", "é", "dé"] {
+    for s in ["clck 123456", "12345", "1234567", "123456*0", "123456*51", "t", "t ", "c", "c  ", "see", r"t \x", r"t end\", "k", "k hyper+x", "k cmd+", "g123456", "s123456", "s123456+", "s123456+99999", "hit 300200100100", "w x", "free now", "é", "dé"] {
         assert!(matches!(one(s), Line::Bad(_)), "{s:?} should be refused");
     }
     assert!(matches!(all(&[b't', b' ', 0xff, b'\n'])[0], Line::Bad(_)));

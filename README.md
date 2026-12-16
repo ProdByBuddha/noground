@@ -52,7 +52,9 @@ To start by voice instead of a typed task, run it with `--listen` and just talk.
 | BATCH | many actions from one look | 60 clicks in 0.84 s |
 | REFLEX | the model boxes something and says "click this wherever it appears"; local code does it | 1,156 to 1,728 landed clicks a minute |
 
-Two more things help:
+Four more things help:
+- **Planning ahead (Mac).** Claude can write `c Export` for a button that is not on the screen yet. noground reads the screen on your Mac, waits for it to appear, and clicks it. A ten-step export took 6.5 s and 3 looks, against 9.9 s and 8 looks going step by step. If two things have the same text, it asks Claude instead of guessing.
+- **Starting early (Mac, hands-free).** Claude starts working on your words at a short pause, but nothing is clicked until you have finished. The first action then comes about a quarter of a second after that.
 - **Following.** If the thing Claude pointed at has moved but looks the same, the click goes to where it is now. If two things look alike, nothing is clicked and Claude looks again.
 - **Video.** When something is moving, the picture includes four small frames from the last second, so Claude can see direction.
 
@@ -62,11 +64,12 @@ Why it is cheap: nothing is sent while the screen is still, an action costs abou
 
 ## What is checked, and what is not
 
-A checker runs the real scheduler through every order of events up to eight steps deep (34 million steps) and confirms, among other things, that nothing runs after you take over or stop, that no action runs on a screen that changed under it, and that a paused action runs only after your yes. Thirteen bugs planted on purpose are all caught.
+A checker runs the real scheduler through every order of events up to eight steps deep (144 million steps) and confirms, among other things, that nothing runs after you take over or stop, that no action runs on a screen that changed under it, and that a paused action runs only after your yes. It also confirms that nothing is clicked while you are still talking. Fourteen bugs planted on purpose are all caught.
 
 That does not cover everything:
 - The pause before risky buttons depends on the button having a readable label. Icon-only buttons, games and canvases have none. Use `--strict` to be asked about those too.
-- On Linux there are no labels yet, so only the app list and the model's own judgement protect you.
+- The first run of a new build needs a minute or so before planning ahead works, while macOS prepares its text reader.
+- On Linux there are no labels, planning ahead or voice yet, so only the app list and the model's own judgement protect you.
 - Linux means X11 for now. The Wayland desktop is not supported.
 - Codex support is written but has not completed a live run.
 - Voice works on the Mac and was tested with recorded computer speech, not yet with a person in a noisy room. Linux has no voice yet.

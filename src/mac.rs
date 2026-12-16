@@ -18,6 +18,7 @@ extern "C" {
     fn ng_show(json: *const c_char);
     fn ng_fake_user(kind: i32);
     fn ng_hands_free();
+    fn ng_read(p: *const u8, w: i32, h: i32, out: *mut c_char, len: i32);
 }
 static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
 fn c(s: &str) -> CString { CString::new(s.replace('\0', "")).unwrap() }
@@ -37,6 +38,8 @@ extern "C" fn text(s: *const c_char) {
         "yes" => h.send(Event::Yes(rest.parse().unwrap_or(0))),
         "no" => h.send(Event::No(rest.parse().unwrap_or(0))),
         "resume" => h.send(Event::Resume),
+        "draft" => h.send(Event::Draft(rest.into())),
+        "commit" => h.send(Event::Commit),
         "steer" => h.send(Event::Steer(rest.into())),
         "task" => h.send(Event::Task(rest.into())),
         _ => {}
@@ -75,5 +78,12 @@ impl Platform for Mac {
         Target { app: s("app"), role: s("role"), secure_field: v["secure"] == true, default_button: s("default"), labels: v["labels"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(Into::into)).collect()).unwrap_or_default() }
     }
     fn pointer(&self) -> Option<Pt> { let (mut x, mut y) = (0.0, 0.0); unsafe { ng_pointer(&mut x, &mut y) }; Some(Pt { x, y }) }
+    fn can_read(&self) -> bool { true }
+    fn read(&self, f: &crate::vision::Frame) -> Option<Vec<crate::text::Word>> {
+        let mut b = vec![0u8; 1 << 20];
+        unsafe { ng_read(f.px.as_ptr(), f.w as i32, f.h as i32, b.as_mut_ptr() as *mut c_char, b.len() as i32) };
+        let v: Value = serde_json::from_slice(CStr::from_bytes_until_nul(&b).ok()?.to_bytes()).ok()?;
+        Some(v.as_array()?.iter().filter_map(|w| Some(crate::text::Word { s: w[0].as_str()?.into(), x: w[1].as_f64()?, y: w[2].as_f64()?, w: w[3].as_f64()?, h: w[4].as_f64()?, line: w[5].as_u64()? as u32 })).collect())
+    }
     fn show(&self, v: Value) { unsafe { ng_show(c(&v.to_string()).as_ptr()) } }
 }

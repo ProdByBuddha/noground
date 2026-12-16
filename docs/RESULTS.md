@@ -58,3 +58,14 @@ Sonnet 5.5, effort low, Claude Code 2.1.346 (Linux) and 2.1.348 (Mac). Linux, 30
 | three sessions racing on the same picture | about 10% sooner for three times the tokens |
 
 **Video strip:** asked which way a circle was moving, Claude was right 8 of 8 times with the strip and 6 of 8 without it. It does not improve aim by itself.
+
+## Planning ahead and talking (Mac, December 16, 2026)
+
+**Ten-step export** in `demos/steps.html`, where each step opens 120 to 250 ms after the last. Five runs each, alternating, `scripts/steps.py`:
+
+| | finished correctly | median time | median looks |
+|---|---|---|---|
+| planning ahead | 5 of 5 | 6.5 s | 3 |
+| looking after every step | 5 of 5 | 9.9 s | 8 |
+
+**Talking, hands-free:** from the moment the sentence counts as finished (0.8 s without a new word) to the first click: 127 to 410 ms over four spoken instructions. Tested with computer speech played into the real recognizer (`tests/voice_live.py`).

@@ -21,4 +21,4 @@ print((tmp/'err').read_text().strip() if (tmp/'err').exists() else ''); print('p
 L = [json.loads(l) for l in open(tmp/'log')]
 for l in L:
     e = l['e']; s = json.dumps(e)
-    if any(k in s for k in ('"in": "Steer', '"send"', '"delta"', 'Inject', '"in": "Stop', 'Finished', 'dead')): print(l['t'], s[:170])
+    if any(k in s for k in ('"in": "Steer', '"in": "Draft', '"in": "Commit', '"send"', '"delta"', 'Inject', '"in": "Stop', 'Finished', 'dead')): print(l['t'], s[:170])

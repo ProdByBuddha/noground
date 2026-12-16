@@ -32,7 +32,9 @@ pub enum Verdict { Allow, Confirm(String), Refuse(String) }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Event {
     Prepare,                                   // open a session before there is a task, so the first reply is fast
-    Task(String), Steer(String), Resume, UserInput, Stop, Yes(u32), No(u32),
+    Task(String), Steer(String),
+    Draft(String), Commit,                     // words still being spoken: think about them now, act only once they are final
+    Resume, UserInput, Stop, Yes(u32), No(u32),
     Changed,                                   // the screen changed enough to matter
     Delta(usize, Vec<u8>), End(usize, bool), Dead(usize), Warm(usize),
     Checked { act: u32, fresh: bool, verdict: Verdict },
@@ -68,8 +70,8 @@ impl Default for Cfg { fn default() -> Self { Cfg { warm_at: 30, retire_at: 40, 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct State {
     pub mode: Mode, pub epoch: u32, pub slots: [Slot; 2], pub active: usize, pub cfg: Cfg,
-    pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub memory: Memory,
-    parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
+    pub held: bool, pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub memory: Memory,
+    drafted: Option<(String, bool)>, parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
     next: Next, gap: Ms, got: u32, ran: u32, pending: Vec<String>, fresh_slot: bool, frame: u32,
 }
 
@@ -77,7 +79,7 @@ impl State {
     pub fn new(cfg: Cfg) -> Self {
         let s = Slot { st: St::Cold, epoch: 0, used: 0, since: 0 };
         State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, memory: Memory::default(),
-            parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, changed_at: 0, acted_at: 0, sent_at: 0,
+            held: false, drafted: None, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, changed_at: 0, acted_at: 0, sent_at: 0,
             next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0 }
     }
 
@@ -108,7 +110,19 @@ impl State {
         use Event::*;
         match ev {
             Prepare => if self.slots[self.active].st == St::Cold { self.spawn(self.active, now, out) },
+            Draft(t) => {
+                // A longer version of the same sentence replaces the earlier one.
+                let task = match self.drafted.take() {
+                    Some((old, task)) if self.held => { self.memory.standing.retain(|s| *s != old); self.pending.retain(|p| *p != format!("USER: {old}")); task }
+                    _ => matches!(self.mode, Mode::Idle | Mode::Stop),
+                };
+                self.on(if task { Task(t.clone()) } else { Steer(t.clone()) }, now, out);
+                self.held = true;
+                self.drafted = Some((t, task));
+            }
+            Commit => { self.held = false; self.drafted = None }
             Task(t) => {
+                self.held = false;
                 if self.mode != Mode::Idle { self.cancel(None, now, out) }
                 self.memory = Memory { task: t.clone(), ..Default::default() };
                 self.pending = vec![format!("TASK: {t}")];
@@ -117,17 +131,18 @@ impl State {
                 out.push(Effect::Halt(false));
             }
             Steer(t) if matches!(self.mode, Mode::Idle | Mode::Stop) => self.on(Task(t), now, out),
-            Steer(t) => if matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_) | Mode::Takeover) {
+            Steer(t) => if { self.held = false; matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_) | Mode::Takeover) } {
                 self.memory.standing.push(t.clone());
                 self.cancel(Some(format!("USER: {t}")), now, out);
                 self.mode = Mode::Run;
             },
             UserInput => if matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) {
                 self.cancel(Some("the user took the mouse or keyboard, then handed it back".into()), now, out);
+                (self.held, self.drafted) = (false, None);
                 self.mode = Mode::Takeover;
             },
             Resume => if self.mode == Mode::Takeover { self.mode = Mode::Run; self.next = Next::Now },
-            Stop => { self.cancel(None, now, out); self.mode = Mode::Stop; self.pending.clear(); out.push(Effect::Halt(true)) }
+            Stop => { (self.held, self.drafted) = (false, None); self.cancel(None, now, out); self.mode = Mode::Stop; self.pending.clear(); out.push(Effect::Halt(true)) }
             Yes(id) => if self.mode == Mode::Confirm(id) {
                 if let Some((a, p @ Phase::Confirming)) = &mut self.exec { if a.id == id && a.epoch == self.epoch { *p = Phase::Injecting; out.push(Effect::Inject(a.clone())) } }
                 self.mode = Mode::Run;
@@ -226,7 +241,7 @@ impl State {
 
     /// Starts whatever can start now: the next action, a new turn, or a standby session.
     fn pump(&mut self, now: Ms, out: &mut Vec<Effect>) {
-        while self.mode == Mode::Run && self.exec.is_none() {
+        while self.mode == Mode::Run && self.exec.is_none() && !self.held {
             let Some(a) = self.queue.pop_front() else { break };
             debug_assert_eq!(a.epoch, self.epoch);
             if a.action.is_input() { out.push(Effect::Check(a.clone())); self.exec = Some((a, Phase::Checking)); break }

@@ -1,0 +1,7 @@
+
+PLANNING AHEAD
+You can act on things that are not on the screen yet:
+c Export          click the thing whose visible text is Export. If it is not there yet, the program waits up to 4 seconds for it to appear.
+see Saved         wait until that text is on the screen, then go on
+Write the text exactly as it will appear. Use this to finish a whole sequence in one reply instead of looking after every step: open a menu, choose an item, fill the dialog that opens, confirm. Use points for what you can see now, and c for what will appear next. After a step that opens something, start with c or see, because points from this picture no longer fit.
+If two things have the same text, or it never appears, the rest of the reply is skipped and you get a new image. So plan ahead when you are confident what comes next, and look when you are not.

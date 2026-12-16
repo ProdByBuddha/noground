@@ -10,7 +10,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=ngmac");
     println!("cargo:rustc-link-search=native=/usr/lib/swift");
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
-    for f in ["AppKit", "ScreenCaptureKit", "AVFoundation", "Speech", "CoreMedia", "CoreVideo", "ApplicationServices", "QuartzCore"] { println!("cargo:rustc-link-lib=framework={f}"); }
+    for f in ["AppKit", "ScreenCaptureKit", "AVFoundation", "Speech", "CoreMedia", "CoreVideo", "ApplicationServices", "QuartzCore", "Vision"] { println!("cargo:rustc-link-lib=framework={f}"); }
     let sdk = String::from_utf8(std::process::Command::new("xcrun").args(["--show-sdk-path"]).output().unwrap().stdout).unwrap();
     println!("cargo:rustc-link-search=native={}/usr/lib/swift", sdk.trim());
     let dev = String::from_utf8(std::process::Command::new("xcode-select").arg("-p").output().unwrap().stdout).unwrap();

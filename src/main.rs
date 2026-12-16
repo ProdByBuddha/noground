@@ -10,6 +10,7 @@ noground run [options] \"what to do\"
   --url URL         address of a local model, for example http://127.0.0.1:8080/v1
   --apps A,B        only these apps may be used without asking
   --listen          keep running and take instructions by voice, hands-free (Mac) or typed (Linux)
+  --no-ahead        do not teach the model to plan steps it cannot see yet (Mac)
   --no-video        do not show the model recent motion
   --strict          ask before anything that cannot be identified
   --max-turns N     stop after this many looks at the screen (default 200)
@@ -27,7 +28,7 @@ fn main() {
     if a.next().as_deref() != Some("run") { println!("{HELP}"); return }
     let (mut task, mut f) = (String::new(), std::collections::HashMap::new());
     while let Some(x) = a.next() {
-        match x.strip_prefix("--") { Some(k @ ("strict" | "no-video" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
+        match x.strip_prefix("--") { Some(k @ ("strict" | "no-video" | "no-ahead" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
     }
     let g = |k: &str, d: &str| f.get(k).cloned().unwrap_or(d.into());
     let kind = if let Some(p) = f.get("script") { Kind::Script(std::fs::read_to_string(p).expect("script file").split("\n\n").map(|s| format!("{}\n", s.trim_end())).collect()) } else { match g("backend", "claude").as_str() {
@@ -37,7 +38,7 @@ fn main() {
         o => { eprintln!("unknown backend {o}"); std::process::exit(2) }
     } };
     let opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), stateless: matches!(kind, Kind::Local { .. }), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict") },
-        max_turns: g("max-turns", if f.contains_key("listen") { "2000" } else { "200" }).parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), video: !f.contains_key("no-video"), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: !f.contains_key("listen") };
+        max_turns: g("max-turns", if f.contains_key("listen") { "2000" } else { "200" }).parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), video: !f.contains_key("no-video"), ahead: !f.contains_key("no-ahead"), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: !f.contains_key("listen") };
     let (hub, rx) = Hub::new();
     let rec = f.get("record").cloned();
     on_interrupt(hub.tx.clone());

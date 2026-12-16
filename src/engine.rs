@@ -12,9 +12,12 @@ pub trait Platform: Send + Sync {
     fn probe(&self, at: Option<Pt>) -> Target;
     fn pointer(&self) -> Option<Pt>;
     fn show(&self, what: Value);
+    /// Reads the words on a picture of the screen. None where that is not available.
+    fn read(&self, _f: &Frame) -> Option<Vec<crate::text::Word>> { None }
+    fn can_read(&self) -> bool { false }
 }
 
-pub enum In { Ev(Event), Frame, Backend(usize, u64, Out), Quit }
+pub enum In { Ev(Event), Frame, Backend(usize, u64, Out), Found(u32, Result<Option<Pt>, String>), Quit }
 
 /// The way in for everything that happens outside: new frames, the user, the models.
 pub struct Hub { pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64 }
@@ -40,7 +43,7 @@ impl Hub {
     }
 }
 
-pub struct Opts { pub kind: Kind, pub policy: Policy, pub cfg: Cfg, pub max_turns: u32, pub hold_ms: u64, pub log: Option<std::fs::File>, pub once: bool, pub video: bool }
+pub struct Opts { pub kind: Kind, pub policy: Policy, pub cfg: Cfg, pub max_turns: u32, pub hold_ms: u64, pub log: Option<std::fs::File>, pub once: bool, pub video: bool, pub ahead: bool }
 
 #[derive(Clone, Debug, Default)]
 pub struct Stats { pub turns: u32, pub usage: Usage, pub model: i32, pub batch: i32, pub reflex: u32, pub clicks: u32, pub first_token_ms: Vec<u64>, pub finished: Option<String> }
@@ -51,7 +54,7 @@ struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>,
+    reflex: Option<Reflex>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -68,10 +71,11 @@ impl Engine {
             h.send(Event::Done(a.id));
         });
         let state = State::new(o.cfg.clone());
-        let system = prompt(&o.kind);
+        let mut system = prompt(&o.kind);
+        if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new() }
+            reflex: None, sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
@@ -79,8 +83,10 @@ impl Engine {
     pub fn run(mut self) -> Stats {
         loop {
             match self.rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(In::Found(id, r)) => self.on_found(id, r),
                 Ok(In::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(In::Ev(e)) => {
+                    if matches!(e, Event::Done(_)) { self.done_at = self.hub.now() }
                     let reflex = matches!(e, Event::Reflex { .. }) || matches!((&e, &self.state.exec), (Event::Done(i), Some((a, _))) if a.reflex && a.id == *i);
                     self.feed(e);
                     self.run_checks();
@@ -151,7 +157,7 @@ impl Engine {
     fn carry_out(&mut self, f: Effect) {
         if !matches!(f, Effect::Send { .. }) { self.log(json!({"out": format!("{f:?}")})) }
         match f {
-            Effect::Epoch(e) => { self.hub.gate.epoch.store(e, SeqCst); self.checks.clear(); self.moved.clear(); self.until = None }
+            Effect::Epoch(e) => { self.hub.gate.epoch.store(e, SeqCst); self.checks.clear(); self.moved.clear(); self.waiting = None; self.until = None }
             Effect::Halt(h) => { self.hub.gate.halt.store(h, SeqCst); if !h { self.hub.gate.epoch.store(self.state.epoch, SeqCst) } else { self.os.show(json!({"state": "stopped"})) } }
             Effect::Spawn(i, handoff) => self.spawn(i, handoff),
             Effect::Kill(i) => { let mut s = self.slots.lock().unwrap(); s[i].gen += 1; s[i].warm = 0; s[i].s = None }
@@ -211,6 +217,7 @@ impl Engine {
             let Some(mut f) = self.hub.latest() else { self.checks.push(a); continue };
             f.t = self.hub.now(); // the newest frame is the screen right now: frames arrive only when something changes
             let s = self.os.scale();
+            if let Action::Name(l) | Action::See(l) = &a.action { self.seek(a.id, l.clone()); self.waiting = Some(a); continue }
             if !a.reflex && a.action.points().iter().any(|p| self.map.to_screen(*p).is_none()) { self.feed(Event::Checked { act: a.id, fresh: true, verdict: Verdict::Refuse("that point is outside the picture".into()) }); continue }
             let mut at = if a.reflex { a.action.point().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }) } else { a.action.point().and_then(|p| self.map.to_screen(p)) };
             let mut fresh = match (&mut self.guard, at) { (Some(g), Some(p)) if !a.free => g.check(&f, p), _ => Fresh::Yes };
@@ -228,13 +235,62 @@ impl Engine {
         }
     }
 
+    /// Watches for something with these words on it, in the background, for up to four seconds.
+    fn seek(&mut self, id: u32, label: String) {
+        let (hub, os, epoch, from, before, scale) = (self.hub.clone(), self.os.clone(), self.state.epoch, self.done_at, self.before.clone(), self.os.scale());
+        let last = self.last;
+        std::thread::spawn(move || {
+            use crate::text::{locate, Found};
+            let (t0, mut many) = (hub.now(), 0);
+            let (end, live) = (t0 + 4000, || hub.gate.epoch.load(SeqCst) == epoch && !hub.gate.halt.load(SeqCst));
+            let tell = |x: f64, y: f64| { let _ = hub.tx.send(In::Found(id, Ok(Some(Pt { x, y })))); };
+            // What comes next is nearly always near the last click, and a small area reads several times faster than the screen.
+            let near = |f: &Frame| last.map(|p: Pt| { let (hw, hh) = (380.0 * scale, 300.0 * scale); let (x, y) = ((p.x - hw).max(0.0) as usize, (p.y - hh).max(0.0) as usize); Rect { x, y, w: ((p.x + hw) as usize).min(f.w) - x, h: ((p.y + hh) as usize).min(f.h) - y } });
+            let (mut read, mut whole_at) = (None::<Frame>, t0 + if last.is_some() { 450 } else { 0 });
+            while hub.now() < end && live() {
+                let Some(f) = hub.latest() else { continue };
+                if let Some(r) = near(&f) {
+                    let c = cut(&f, r);
+                    // Right after our own click the old picture is still up, so wait for the first change near it, but not forever.
+                    let old = match (&read, &before) { (Some(x), _) => changed_area(x, &c, 0).is_none(), (None, Some(b)) if from > 0 && hub.now() < from + 250 => changed_area(&cut(b, r), &c, 0).is_none_or(|d| d.w < 60 && d.h < 60), _ => false };
+                    if !old {
+                        let w = os.read(&c);
+                        if w.is_some() { read = Some(c) }
+                        match w.map(|w| locate(&w, &label)) { Some(Found::One(x, y)) => return tell(x + r.x as f64, y + r.y as f64), Some(Found::Many(n)) => many = n, Some(Found::None) => many = 0, None => {} }
+                    }
+                }
+                if hub.now() >= whole_at {
+                    if let Some(w) = os.read(&f) { match locate(&w, &label) { Found::One(x, y) => return tell(x, y), Found::Many(n) => { many = n; if hub.now() > t0 + 900 { break } } Found::None => many = 0 } }
+                    whole_at = hub.now() + 400;
+                }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            let _ = hub.tx.send(In::Found(id, Err(if many > 0 { format!("{many} things say \"{label}\"; point at the right one") } else { format!("nothing on the screen says \"{label}\"") })));
+        });
+    }
+    fn on_found(&mut self, id: u32, r: Result<Option<Pt>, String>) {
+        let Some(a) = self.waiting.take_if(|a| a.id == id) else { return };
+        let verdict = match r {
+            Err(why) => Verdict::Refuse(why),
+            Ok(p) => {
+                let (s, Action::Name(l)) = (self.os.scale(), &a.action) else { self.feed(Event::Checked { act: id, fresh: true, verdict: Verdict::Allow }); return };
+                let mut t = self.os.probe(p.map(|p| Pt { x: p.x / s, y: p.y / s }));
+                t.labels.push(l.clone()); // the words themselves count, even where accessibility is silent
+                if let Some(p) = p { self.log(json!({"named": [l, p.x as i32, p.y as i32]})); self.moved.insert(id, p); self.last = Some(p) }
+                safety::classify(&Action::Click(P { x: 0, y: 0 }, 1), &t, &self.o.policy)
+            }
+        };
+        self.feed(Event::Checked { act: id, fresh: true, verdict });
+    }
+
     fn inject(&mut self, a: Act) {
+        if !a.reflex { self.before = self.hub.latest() }
         let s = self.os.scale();
         // A reflex reports screen points directly; the model's points go through the picture it was shown.
         let px: Vec<Pt> = if a.reflex { a.action.points().iter().map(|p| Pt { x: p.x as f64 * s, y: p.y as f64 * s }).collect() } else if let Some(q) = self.moved.remove(&a.id) { vec![q] } else { a.action.points().iter().filter_map(|p| self.map.to_screen(*p)).collect() };
         let pts: Vec<Pt> = px.iter().map(|p| Pt { x: p.x / s, y: p.y / s }).collect();
         if !a.reflex { if let Some(p) = px.last() { self.last = Some(*p) } if let Some(g) = &mut self.guard { for p in &px { g.acted(*p, self.hub.now()) } } }
-        let n = match a.action { Action::Click(_, n) => n as u32, Action::Double(_) => 2, Action::Right(_) => 1, _ => 0 };
+        let n = match a.action { Action::Click(_, n) => n as u32, Action::Double(_) => 2, Action::Right(_) | Action::Name(_) => 1, _ => 0 };
         self.stats.clicks += n;
         let label = if a.reflex { self.stats.reflex += 1; "REFLEX" } else if self.sizes.get(&self.stats.turns).is_some_and(|c| *c > 1) { if self.sizes[&self.stats.turns] == 2 { self.stats.model -= 1; self.stats.batch += 1 } self.stats.batch += 1; "BATCH" } else { self.stats.model += 1; "MODEL" };
         for _ in 0..n.max(1) { self.recent.push_back(Instant::now()) }

@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 
 /// What the outside world knows. It only produces events that could really happen, plus late ones for dead actions.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, warm: [bool; 2], last: u32 }
+struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, talking: bool, warm: [bool; 2], last: u32 }
 
 const REPLIES: &[&[u8]] = &[b"100100\n200200\n", b"r300300\n100100", b"free\n100100\n", b"hit 100100200200 2 5\n", b"w\n100100\n", b"nope\n100100\n", b"ask ok\n", b"done\n", b"I will click it.\n100100\n"];
 const GATED: P = P { x: 300, y: 300 };
@@ -16,6 +16,9 @@ fn events(w: &World) -> Vec<(String, E, World)> {
     add("stop".into(), E::Stop, &|_| {});
     add("resume".into(), E::Resume, &|_| {});
     add("steer".into(), E::Steer("x".into()), &|_| {});
+    add("draft".into(), E::Draft("half a".into()), &|_| {});
+    add("longer draft".into(), E::Draft("half a sentence".into()), &|_| {});
+    add("commit".into(), E::Commit, &|_| {});
     add("task".into(), E::Task("t".into()), &|_| {});
     add("changed".into(), E::Changed, &|_| {});
     for dt in [300, 21000] { add(format!("tick{dt}"), E::Tick, &move |w| w.now += dt) }
@@ -46,8 +49,9 @@ fn events(w: &World) -> Vec<(String, E, World)> {
 }
 
 fn apply(mut w: World, e: E) -> Result<World, String> {
-    match e { E::UserInput if w.s.mode != Mode::Idle && w.s.mode != Mode::Stop => w.held = true, E::Resume | E::Task(_) | E::Steer(_) => w.held = false, E::Stop => { w.halted = true; w.held = false } _ => {} }
-    if matches!(e, E::Task(_) | E::Steer(_)) { w.halted = false } // either way the user gave a new instruction
+    match e { E::UserInput if w.s.mode != Mode::Idle && w.s.mode != Mode::Stop => w.held = true, E::Resume | E::Task(_) | E::Steer(_) | E::Draft(_) => w.held = false, E::Stop => { w.halted = true; w.held = false } _ => {} }
+    if matches!(e, E::Task(_) | E::Steer(_) | E::Draft(_)) { w.halted = false } // either way the user gave a new instruction
+    match e { E::Draft(_) => w.talking = true, E::Commit | E::Task(_) | E::Steer(_) | E::Stop => w.talking = false, E::UserInput if matches!(w.s.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) => w.talking = false, _ => {} }
     let (before, armed) = (w.s.epoch, w.s.armed);
     let ended = if let E::End(i, _) = &e { Some(*i) } else { None };
     let out = w.s.step(e, w.now);
@@ -58,6 +62,7 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
             if w.halted { return Err(format!("I5 stop is final, yet {f:?}")) }
             if w.held { return Err(format!("I4 the user has control, yet {f:?}")) }
         }
+        if w.talking && matches!(f, F::Inject(_) | F::Check(_) | F::Arm { .. } | F::Finished(_) | F::AskConfirm(..)) { return Err(format!("I19 acted while the user was still talking: {f:?}")) }
         match f {
             F::Check(a) => { if a.reflex && armed != Some(w.s.epoch) { return Err("I10 a reflex fired while switched off".into()) } if a.epoch != w.s.epoch { return Err("checked a stale action".into()) } w.checks.push((a.id, a.action.point() == Some(GATED), a.free)) }
             F::Inject(a) => {
@@ -93,7 +98,7 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
 
 fn start() -> World {
     let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, stateless: false };
-    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, warm: [false; 2], last: 0 }
+    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0 }
 }
 
 #[test] fn every_order_of_events_is_safe() {
