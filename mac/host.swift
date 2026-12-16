@@ -211,7 +211,7 @@ final class Voice {
     static let me = Voice()
     let engine = AVAudioEngine(), rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     var req: SFSpeechAudioBufferRecognitionRequest?, task: SFSpeechRecognitionTask?, heard = "", changed = 0.0, free = false, running = false, round = 0, timer: Timer?, drafted = "", used = "" // `used`: the part of `heard` already acted on
-    let early = 0.45, pause = 0.8 // seconds without a new word before Claude starts thinking, and seconds without a new word that count as "finished talking"
+    let early = 0.25, pause = 0.8 // seconds without a new word before Claude starts thinking, and seconds without a new word that count as "finished talking"
     var now: Double { ProcessInfo.processInfo.systemUptime }
 
     /// "stop", "please stop", "stop it": up to three words, one of them stop. Longer sentences are instructions ("stop at the second one").
