@@ -19,9 +19,9 @@ S = [
  ('paint', 1.0, 14.6, 'It draws, too.', 'A real mouse, real strokes, no image generator.', 'BATCH'),
 ]
 if a.hook: S = [('chase', 0.5, 8.0, 'One look. Then its own reflex.', S[1][4], S[1][5]), S[0], ('form', 0.8, 4.6, *S[2][3:])]
-S += [('clock', 0.4, 22.0, 'It knows what time it is.', 'One look, then 45 ticks, each on the second.', 'BATCH')]
+S += [('clock', 0.4, 2.4, 'It reads the clock and draws the time.', 'A real mouse, drawing in a paint app.', 'BATCH'), ('clock', -7.77, 15.5, 'Then it ticks. On the second.', 'One look for all 45 ticks, planned ahead.', 'BATCH')]
 if a.only: S = [x for x in S if x[0] == a.only]
-else: S = S[:-1]
+else: S = [x for x in S if x[0] != 'clock']
 def load(n):
     d = root/'media/raw'/f'demo-{n}'; v = d/'video.mkv'
     t0 = float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=start_time', '-of', 'csv=p=0', str(v)], capture_output=True, text=True).stdout)
