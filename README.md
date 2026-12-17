@@ -83,7 +83,7 @@ That does not cover everything:
 - The first run of a new build needs a minute or so before planning ahead works, while macOS prepares its text reader.
 - On Linux there are no button labels or planning ahead yet, so only the app list and the model's own judgement protect you.
 - Linux means X11 for now. The Wayland desktop is not supported.
-- Codex works on a ChatGPT plan, tested on the Linux screen. On the Mac, replies and interruptions were tested, but not clicking. It is slower than Claude Sonnet.
+- Codex works on a ChatGPT plan, on Mac and Linux. It is slower than Claude Sonnet.
 - If a page is slow to redraw, the next look can show things that were already clicked, and they may be clicked again.
 - Voice was tested with recorded computer speech and added noise, not yet with a person in a real room. On Linux, spoken commands were tested the same way, not yet with a live microphone.
 - The camera was tested with a made-up video feed, not yet with a real webcam. Spoken replies were tested into a file, not through speakers.
