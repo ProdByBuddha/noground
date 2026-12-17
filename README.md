@@ -67,7 +67,7 @@ More things that help:
 - **Following.** If the thing Claude pointed at has moved but looks the same, the click goes to where it is now. If two things look alike, nothing is clicked and Claude looks again.
 - **Video.** When something is moving, the picture includes four small frames from the last second, so Claude can see direction.
 
-**Next to Freefall**, another open project, with the same model, plan and screen: 40 targets in 9.5 s against 28.4 s, a form in 6.5 s against 17.6 s, with 17% and 38% of the tokens. On a jumping target it landed 66 hits against 26, for more tokens in total but a third fewer per hit. Freefall made no wrong click; noground made one, and got one form answer wrong. The test pages are ours and Freefall's Linux version is a preview, so read the [details](docs/RESULTS.md#next-to-freefall-december-16-2026).
+**Next to Freefall**, another open project, with the same model, plan and screen, noground cost about a third as much per task at OpenAI's API prices: 0.5¢ against 3.9¢ for 40 targets, 0.6¢ against 1.7¢ for a form, and 0.14¢ against 0.45¢ per hit on a jumping target. It was also faster: 40 targets in 9.5 s against 28.4 s, and 23 hits against 8 in 30 s. Freefall made no wrong click; noground made one, and got one form answer wrong (both fixed in 0.4.0). The test pages are ours and Freefall's Linux version is a preview, so read the [details](docs/RESULTS.md#next-to-freefall-december-16-2026).
 
 Full numbers, conditions and the comparison with Skydive are in [docs/RESULTS.md](docs/RESULTS.md).
 

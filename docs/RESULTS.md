@@ -177,6 +177,19 @@ All three clicked 40 of 40 still targets in every run. In one priority-tier run 
 
 [Freefall](https://github.com/walidboulanouar/freefall) is another open alternative to Skydive. We ran both on the same ChatGPT plan with the same model (GPT-6.1 Terra, low effort), the same Linux screen, pages and wording, three runs each, taking turns. Tokens are Codex's own counts, read the same way for both. Freefall cannot use a Claude subscription, so the Claude column is only there to show what noground does with it.
 
+**What each run would cost at API prices** (average of three runs, in US cents). Both tools ran on a ChatGPT plan, which has no per-token bill, but the same tokens use up the plan's limits. Prices are the standard tiers on OpenAI's and Anthropic's pricing pages, read December 17, 2026: GPT-6.1 Terra $1 per million input tokens, $0.05 cached, $5 output; Claude Sonnet 5.5 $2 input, $0.10 cached, $10 output, with all of Claude's uncached input priced as cache writes at $2.50, which is the most it can cost.
+
+| | Freefall, Terra | noground, Terra | noground, Claude Sonnet 5.5 |
+|---|---|---|---|
+| 40 still targets, per run | 3.9¢ | **0.5¢** | 1.2¢ |
+| form with 7 answers, per run | 1.7¢ | **0.6¢** | 0.8¢ |
+| waiting 45 s for a button, per run | 2.5¢ | **0.7¢** | 1.1¢ |
+| jumping target, per hit | 0.45¢ | **0.14¢** | 0.30¢ |
+| drifting target, per hit | no hits (9.4¢ a run) | **0.14¢** | 0.32¢ |
+| jumping target, per 30 s run | 3.9¢ | **3.0¢** | 17.8¢ |
+
+With the same model, noground cost about a third as much per task, and an eighth as much on the 40 targets. Most of the difference is caching: noground keeps one conversation, so most of what it sends is cached input at a twentieth of the price. If OpenAI also charges its listed $1.25 cache-write rate on fresh input, every Terra figure rises by up to a fifth and the ratios barely move. Freefall's drifting runs lasted 75 s because it never hit the target; noground's lasted about 35 s. Code: [bench/freefall/cost.py](../bench/freefall/cost.py).
+
 | | Freefall, Terra | noground, Terra | noground, Claude Sonnet 5.5 |
 |---|---|---|---|
 | jumping target, hits in 30 s | 8, 10, 8 | 23, 19, 24 | 55, 59, 64 |
