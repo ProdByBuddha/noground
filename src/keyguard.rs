@@ -1,6 +1,7 @@
 //! Keeps API keys away from every hosted model. Models run only on a subscription login or on the user's own computers.
 
-const PASS: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "LANG", "TERM", "TMPDIR", "SSH_AUTH_SOCK"];
+const PASS: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "LANG", "TERM", "TMPDIR", "SSH_AUTH_SOCK",
+    "CODEX_HOME", "CLAUDE_CONFIG_DIR"]; // where a login is kept, for people who moved it; the login itself is still checked
 
 /// The whole environment a model process gets. Anything not on the short list is left out.
 pub fn child_env(env: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> { env.into_iter().filter(|(k, _)| PASS.contains(&k.as_str())).collect() }

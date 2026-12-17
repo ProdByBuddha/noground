@@ -1,5 +1,6 @@
 use noground::{backend::*, grammar::{Action, Line, Parser, P}, keyguard::*, safety::*, sched::Verdict, vision::*};
 use proptest::prelude::*;
+use serde_json::json;
 use std::sync::{mpsc, Arc};
 
 struct Img { w: usize, h: usize, px: Vec<u8> }
@@ -169,24 +170,28 @@ fn act(s: &str) -> Action { match Parser::default().feed(format!("{s}\n").as_byt
     assert!(matches!(claude_event(&json!({"type":"result","subtype":"error_during_execution"})), Some(Out::End { normal: false, .. })));
     assert!(matches!(claude_event(&json!({"type":"system","subtype":"init","apiKeySource":"ANTHROPIC_API_KEY"})), Some(Out::Dead(_))));
 }
-/// Costs a few real turns on the Claude subscription: cargo test --release --test parts -- --ignored live_claude --nocapture
-#[test] #[ignore] fn live_claude() {
+/// Costs a few real turns on the subscription: cargo test --release --test parts -- --ignored live_ --nocapture --test-threads 1
+#[test] #[ignore] fn live_claude() { live(Kind::Claude { model: "claude-sonnet-5-5".into(), effort: "low".into() }) }
+#[test] #[ignore] fn live_codex() { live(Kind::Codex { model: "gpt-6.1-terra".into(), effort: "low".into(), ssh: None, tier: None }) }
+fn live(k: Kind) {
     std::env::set_var("OPENAI_API_KEY", "planted"); std::env::set_var("ANTHROPIC_API_KEY", "planted-and-invalid");
     let (tx, rx) = mpsc::channel();
-    let k = Kind::Claude { model: "claude-sonnet-5-5".into(), effort: "low".into() };
     let mut s = open(&k, "Do exactly what the user says. No other words.", Box::new(move |o| { let _ = tx.send(o); })).unwrap();
-    let mut run = |s: &mut Box<dyn Session>, text: &str, cut: bool| {
-        let t = std::time::Instant::now(); s.send(None, text); let (mut txt, mut first, mut did) = (String::new(), None, false);
+    let hear = |s: &mut Box<dyn Session>, text: &str, cut: bool| {
+        let t = std::time::Instant::now(); let (mut txt, mut first, mut did) = (String::new(), None, false);
         loop { match rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
             Out::Delta(d) => { first.get_or_insert(t.elapsed()); txt += &d; if cut && !did { did = true; s.interrupt() } }
             Out::End { normal, usage } => { println!("{text:.40} -> {txt:.60?} normal={normal} first={first:?} all={:?} {usage:?}", t.elapsed()); return (txt, normal) }
             Out::Dead(e) => panic!("{e}"),
         } }
     };
-    assert_eq!(run(&mut s, "Write 123456 on one line and 654321 on the next", false), ("123456\n654321".into(), true));
-    let (t, normal) = run(&mut s, "Count from 1 to 600, one number per line", true);
-    assert!(!normal && t.lines().count() < 590);
-    assert_eq!(run(&mut s, "Write 777", false), ("777".into(), true));
+    s.send(None, "Write 123456 on one line and 654321 on the next"); assert_eq!(hear(&mut s, "two lines", false), ("123456\n654321".into(), true));
+    s.send(None, "Write 111"); s.send(None, "Write 222"); // noground opens every session with two messages in a row
+    assert_eq!(hear(&mut s, "first of two", false), ("111".into(), true)); assert_eq!(hear(&mut s, "second of two", false), ("222".into(), true));
+    s.send(None, "Count from 1 to 600, one number per line");
+    let (t, normal) = hear(&mut s, "count, cut short", true); assert!(!normal && t.lines().count() < 590);
+    s.interrupt(); // too late: nothing is being said
+    s.send(None, "Write 777"); assert_eq!(hear(&mut s, "after the cut", false), ("777".into(), true));
 }
 
 #[test] fn named_targets_are_exact_or_nothing() {
@@ -261,4 +266,43 @@ proptest! {
         assert!(m.to_screen(P { x: m.w as u16, y: 100 }).is_some()); assert!(m.to_screen(P { x: m.w as u16 + 1, y: 100 }).is_none());
         assert!(m.to_screen(P { x: 10, y: m.h as u16 + 1 }).is_none());
     }
+}
+
+/// December 16: the app could not find Codex when the terminal's PATH was missing, and said Claude Code was not installed.
+#[test] fn tools_are_found_without_the_terminals_path() {
+    let home = std::env::temp_dir().join(format!("ng-find-{}", std::process::id())); let h = home.to_str().unwrap();
+    let put = |d: &str| { let d = home.join(d); std::fs::create_dir_all(&d).unwrap(); std::fs::write(d.join("ngtool"), "").unwrap(); d.join("ngtool").to_string_lossy().to_string() };
+    assert_eq!(installed("ngtool", h, "/usr/bin"), "ngtool");
+    put(".nvm/versions/node/v9.1.0/bin"); let newest = put(".nvm/versions/node/v23.3.0/bin");
+    assert_eq!(installed("ngtool", h, "/usr/bin"), newest);
+    let local = put(".local/bin"); assert_eq!(installed("ngtool", h, "/usr/bin"), local);
+    std::fs::remove_dir_all(&home).unwrap();
+    let codex = Kind::Codex { model: "m".into(), effort: "low".into(), ssh: None, tier: None };
+    assert!(codex.missing().contains("Codex") && Kind::Claude { model: "m".into(), effort: "low".into() }.missing().contains("Claude Code"));
+}
+#[test] fn codex_threads_switch_off_the_users_own_servers() {
+    let v = codex_no_servers(&json!({"config": {"mcp_servers": {"computer-use": {"command": "x"}, "fff": {}}}}));
+    assert_eq!(v, json!({"mcp_servers.computer-use.enabled": false, "mcp_servers.fff.enabled": false}));
+    assert_eq!(codex_no_servers(&json!({})), json!({}));
+}
+
+/// December 16: Codex joined two messages into one reply, and noground waited forever for the second answer.
+/// Any order of sending, stopping and ending: one reply at a time, nothing lost or reordered, and only the current reply is ever stopped.
+#[test] fn codex_messages_go_one_at_a_time() {
+    proptest!(|(ops in prop::collection::vec(0u8..4, 0..80))| {
+        let mut s = CodexState::default(); let (mut sent, mut out, mut live, mut named, mut want) = (0, vec![], None, false, false);
+        for o in ops { match o {
+            0 => { if let Some(m) = s.offer(json!(sent)) { prop_assert!(live.is_none()); out.push(m.clone()); live = Some(m); named = false; want = false } sent += 1 }
+            1 if live.is_some() && !named => { prop_assert_eq!(s.started("t").is_some(), want, "an early stop reaches its own reply, and no other"); named = true }
+            2 => { let c = s.stop(); prop_assert_eq!(c.is_some(), named && live.is_some()); if live.is_some() && !named { want = true } }
+            3 if named && live.is_some() => { live = s.ended(); named = false; want = false; if let Some(m) = &live { out.push(m.clone()) } }
+            _ => {}
+        } }
+        while live.is_some() { live = s.ended(); if let Some(m) = &live { out.push(m.clone()) } }
+        prop_assert_eq!(out, (0..sent).map(|i| json!(i)).collect::<Vec<_>>());
+    });
+}
+#[test] fn moved_logins_are_found() {
+    let out = child_env([("CODEX_HOME".into(), "/x".into()), ("CLAUDE_CONFIG_DIR".into(), "/y".into()), ("CODEX_API_KEY".into(), "k".into())]);
+    assert_eq!(out, [("CODEX_HOME".to_string(), "/x".to_string()), ("CLAUDE_CONFIG_DIR".to_string(), "/y".to_string())]);
 }

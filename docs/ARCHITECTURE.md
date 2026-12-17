@@ -118,7 +118,7 @@ Every video, benchmark table and post follows these rules:
 
 - **Shipped first:** one warm session, actions run as lines arrive, batched replies, interrupt on stale.
 - **10x option, built in v1 as a small step:** reflexes. They turn a 1 s reaction into 20 to 50 ms for anything that can be described as "matches this patch" or "this area changed".
-- **10x option we cannot have:** input that interleaves with output, as Skydive has. Claude Code only accepts input between turns. Codex has `turn/steer`; whether it reaches the model mid-reply is unmeasured until December 18.
+- **10x option we cannot have:** input that interleaves with output, as Skydive has. Claude Code only accepts input between turns. Codex has `turn/steer`; it reaches the model mid-reply and was obeyed after 1.4 to 1.6 s in our test. noground does not use it yet.
 
 ## 4. Data flow
 
@@ -651,7 +651,7 @@ pub enum SessionEvent {
 | backend | transport | interrupt | notes |
 |---|---|---|---|
 | **claude** | child `claude -p --input-format stream-json --output-format stream-json --include-partial-messages --tools '' --strict-mcp-config --setting-sources '' --no-session-persistence --system-prompt ... --effort low` | `control_request` with subtype `interrupt` (measured) | The main backend and the one most tests use. |
-| **codex** | `ssh linux-box codex app-server`, JSON-RPC lines | `turn/interrupt` | `thread/start` with `baseInstructions`, `turn/start` with image and text, deltas from `item/agentMessage/delta`. Unmeasured until December 18. |
+| **codex** | `ssh linux-box codex app-server`, JSON-RPC lines | `turn/interrupt` | `thread/start` with `baseInstructions`, `turn/start` with image and text, deltas from `item/agentMessage/delta`. Measured December 16: first word after about 0.8 to 1.0 s at best. |
 | **openai-local** | HTTP to a llama.cpp `/v1/chat/completions` with `stream: true` | close the connection | We own the message list, so turns are stateless (section 6, last part). Vision needs `terminal-rsi-27b`; the Qwen model is text-only and cannot drive a screen. |
 | **scripted** | none | instant | Plays a fixture: for each turn, a list of chunks with delays and a stop reason. Can also replay a recorded run byte for byte with the original timing, or with random chunk boundaries. Zero tokens. |
 
@@ -1018,7 +1018,7 @@ Each step ends with a named proof. Do not start a step until the one before is p
 
 | # | build |
 |---|---|
-| 17 | Codex backend, conformance and calibration (after December 18, 10:17 PM) |
+| 17 | Codex backend, conformance and calibration (done December 16) |
 | 18 | `openai_local` backend with stateless turns |
 | 19 | Real-screen accuracy set; tune the guard on recordings |
 | 20 | Wayland and COSMIC on linux-box |
@@ -1038,4 +1038,4 @@ Each step ends with a named proof. Do not start a step until the one before is p
 10. **Clean-scene accuracy may not hold.** 6 of 6 on synthetic checkboxes says little about a dense spreadsheet. Mitigation: the real-screen set at step 19, and `z` to look closer.
 11. **Voice.** A confirm phrase could be picked up from a video or from the harness's own speech. Mitigation: push to talk in v1; a config switch that makes gated actions key-only.
 12. **Wayland.** Portal support on COSMIC and absolute pointer mapping are unverified. Mitigation: it is last in the build order, and the cursor-position check works without extra access.
-13. **Codex is unmeasured and its budget is small.** The Terra numbers could change the grammar choice or the latency picture. Mitigation: calibration is 12 turns; nothing in the core depends on the backend.
+13. **Codex is slower than Claude.** Terra landed about half as many hits as Sonnet on moving targets (RESULTS.md). Nothing in the core depends on the backend.

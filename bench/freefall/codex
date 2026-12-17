@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# Runs the real Codex CLI and keeps a copy of what it reports (no pictures, no prompts): turns, tokens and times.
+import json,os,subprocess,sys,threading,time
+import pathlib
+B=str(pathlib.Path(__file__).resolve().parents[3]); REAL=open(B+"/real-codex").read().strip(); NODE="/usr/local/bin/node"  # real-codex holds the path of the real CLI
+os.environ["PATH"]="/usr/local/bin:/usr/bin:/bin"
+if "app-server" not in sys.argv[1:]: os.execv(NODE,[NODE,os.path.realpath(REAL)]+sys.argv[1:])
+p=subprocess.Popen([NODE,os.path.realpath(REAL)]+sys.argv[1:],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+log=open(f"{B}/wire/{os.getpid()}-{int(time.time())}.jsonl","a",buffering=1)
+def note(d,l):
+    try:m=json.loads(l)
+    except Exception:return
+    k=m.get("method"); q=m.get("params") or {}; o={"t":time.time(),"d":d,"m":k}
+    if k=="thread/tokenUsage/updated": o["u"]=q.get("tokenUsage"); o["th"]=q.get("threadId")
+    elif k in("turn/start","turn/interrupt","turn/steer"):
+        o["th"]=q.get("threadId"); o["model"]=q.get("model"); o["effort"]=q.get("effort"); o["tier"]=q.get("serviceTier"); o["images"]=sum(i.get("type") in("image","localImage") for i in q.get("input",[]))
+    elif k=="thread/start": o["model"]=q.get("model"); o["tier"]=q.get("serviceTier")
+    elif k=="turn/completed": o["th"]=q.get("threadId"); o["status"]=(q.get("turn") or {}).get("status")
+    elif k=="error": o["e"]=str(q.get("error"))[:300]
+    elif isinstance(m.get("result"),dict) and "account" in m["result"]: o["account"]=((m["result"]["account"] or {}).get("type"))
+    elif isinstance(m.get("result"),dict) and "thread" in m["result"]: o["got"]={x:m["result"].get(x) for x in("model","serviceTier","reasoningEffort")}
+    elif k not in("item/started","item/completed"): return
+    log.write(json.dumps(o)+"\n")
+def up():
+    for l in sys.stdin.buffer: note("out",l); p.stdin.write(l); p.stdin.flush()
+    p.stdin.close()
+threading.Thread(target=up,daemon=True).start()
+for l in p.stdout: sys.stdout.buffer.write(l); sys.stdout.buffer.flush(); note("in",l)
+sys.exit(p.wait())

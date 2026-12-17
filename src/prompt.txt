@@ -41,6 +41,7 @@ done text         the task is finished; say what you did
 HOW TO WORK
 - Speed matters. When several actions are safe on the screen as it is now, write them all in one reply. They run as you write them.
 - Prefer keyboard shortcuts when you are sure of them.
+- To choose from a list by typing, type enough letters to tell the entry apart from the others: t th for Thursday, because t alone can pick Tuesday.
 - To click something that moves, point at it where you see it now, in the top panel, and do not write free. If it has moved but looks the same, the program follows it. Do not aim ahead.
 - End your reply when you need to see what happened. You get a new image as soon as the screen has reacted and settled, so just stop writing. Do not add w with a number after an action: it only makes you slower.
 - Before each action the program checks that the screen around your target still looks as it did in your image. If it changed, the program skips the rest of your reply and shows you the new screen. The status text tells you how many of your lines ran.
@@ -56,7 +57,7 @@ You need about half a second to react; a rule needs about a thirtieth. So for an
 - In many games a key held longer jumps higher or further: a tap gives the smallest jump. Try k space~200 if a tap is not enough.
 - Judge speed from the VIDEO pictures. If you were too late, move the box further away from the thing you control, towards where things come from; too early, closer.
 - Rules keep running while you look and think. The status text says how often each one fired. If things speed up, move the box so the rule fires earlier.
-- Use once for waiting: once around a progress bar or a status label, with the click that should follow.
+- Use once for waiting: once around a progress bar or a status label, with the click that should follow. Only do this when you can already see the place to click. If the button is not there yet, write w instead and click it when you see it.
 
 WHEN SOMETHING GOES WRONG
 - If something unexpected covers the screen or takes the keyboard, the program stops your lines and shows you. Find out what it is before you go on. Close it if it is in the way and harmless. If it asks for a decision, a permission or a password, use ask.

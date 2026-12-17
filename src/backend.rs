@@ -21,6 +21,13 @@ pub trait Session: Send {
 #[derive(Clone, Debug)]
 pub enum Kind { Claude { model: String, effort: String }, Codex { model: String, effort: String, ssh: Option<String>, tier: Option<String> }, Local { url: String, model: String }, Script(Vec<String>) }
 
+impl Kind {
+    /// What to tell the user when the program behind this model is not there.
+    pub fn missing(&self) -> &'static str {
+        match self { Kind::Codex { ssh: Some(_), .. } => "Could not start ssh. Check that it is installed", Kind::Codex { .. } => "Codex was not found. Install it from openai.com/codex and run codex login", _ => "Claude Code was not found. Install it from claude.com/claude-code and sign in" }
+    }
+}
+
 pub fn open(kind: &Kind, system: &str, sink: Sink) -> Result<Box<dyn Session>, String> {
     Ok(match kind {
         Kind::Claude { model, effort } => Box::new(claude(model, effort, system, sink)?),
@@ -36,8 +43,22 @@ fn b64(j: &[u8]) -> String { base64::engine::general_purpose::STANDARD.encode(j)
 struct Proc(Child);
 impl Drop for Proc { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
 
+/// Where a command-line tool is installed. An app opened from the Finder does not get the terminal's PATH, so the usual places are checked too.
+pub fn installed(name: &str, home: &str, path: &str) -> String {
+    let mut dirs: Vec<std::path::PathBuf> = vec![format!("{home}/.local/bin").into()];
+    dirs.extend(std::env::split_paths(path));
+    dirs.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into(), format!("{home}/.npm-global/bin").into(), format!("{home}/.bun/bin").into(), format!("{home}/.volta/bin").into()]);
+    let mut nvm: Vec<_> = std::fs::read_dir(format!("{home}/.nvm/versions/node")).into_iter().flatten().flatten().map(|d| d.path()).collect();
+    nvm.sort_by_key(|d| d.file_name().map(|n| n.to_string_lossy().trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect::<Vec<u32>>()));
+    dirs.extend(nvm.into_iter().rev().map(|d| d.join("bin")));
+    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file()).map_or(name.into(), |p| p.to_string_lossy().into())
+}
+fn tool(name: &str) -> Command { let v = |k| std::env::var(k).unwrap_or_default(); Command::new(installed(name, &v("HOME"), &v("PATH"))) }
+
 fn spawn(mut c: Command) -> Result<(Proc, ChildStdin, impl Iterator<Item = Value>), String> {
     c.env_clear().envs(keyguard::child_env(std::env::vars())).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // Installed with npm, the tool is a script that needs the node next to it.
+    if let Some(d) = std::path::Path::new(c.get_program()).parent().filter(|d| d.is_absolute()).map(|d| d.to_path_buf()) { c.env("PATH", format!("{}:{}", d.display(), std::env::var("PATH").unwrap_or_default())); }
     let mut p = c.spawn().map_err(|e| format!("could not start {:?}: {e}", c.get_program()))?;
     let (i, o) = (p.stdin.take().unwrap(), p.stdout.take().unwrap());
     Ok((Proc(p), i, BufReader::new(o).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok())))
@@ -48,9 +69,7 @@ fn put(w: &Mutex<ChildStdin>, v: &Value) { let mut w = w.lock().unwrap(); let _ 
 struct Claude { _p: Proc, w: Mutex<ChildStdin>, n: u64 }
 
 fn claude(model: &str, effort: &str, system: &str, sink: Sink) -> Result<Claude, String> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let bin = [format!("{home}/.local/bin/claude"), "/opt/homebrew/bin/claude".into(), "/usr/local/bin/claude".into()].into_iter().find(|p| std::path::Path::new(p).exists()).unwrap_or("claude".into());
-    let mut c = Command::new(bin);
+    let mut c = tool("claude");
     c.args(["-p", "--model", model, "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--system-prompt", system]);
     if !effort.is_empty() { c.args(["--effort", effort]); }
     c.current_dir(std::env::temp_dir());
@@ -85,16 +104,41 @@ impl Session for Claude {
 }
 
 // ---- Codex ----
+/// Codex is a coding agent: by default it adds about 27,600 tokens of tools, skills and plug-ins to every session. None are of use here,
+/// and a model that can run commands is not wanted. Names an older or newer Codex does not know are ignored by it.
+const CODEX_OFF: [&str; 18] = ["apps", "plugins", "remote_plugin", "browser_use", "browser_use_external", "computer_use", "image_generation", "goals", "hooks", "multi_agent", "shell_tool", "unified_exec", "view_image", "tool_suggest", "skill_search", "sleep_tool", "code_mode_host", "workspace_dependencies"];
+fn codex_args() -> Vec<String> {
+    let mut v: Vec<String> = CODEX_OFF.iter().map(|f| format!("features.{f}=false")).collect();
+    v.extend(["web_search=\"disabled\"", "skills.include_instructions=false", "include_apps_instructions=false", "include_permissions_instructions=false", "include_environment_context=false", "include_collaboration_mode_instructions=false", "tools.update_plan.enabled=false", "tools.experimental_request_user_input.enabled=false"].map(String::from));
+    v
+}
+/// The user's own tool servers are switched off by name for this one thread.
+pub fn codex_no_servers(config: &Value) -> Value {
+    Value::Object(config["config"]["mcp_servers"].as_object().into_iter().flatten().map(|(k, _)| (format!("mcp_servers.{k}.enabled"), json!(false))).collect())
+}
 struct Codex { _p: Proc, w: Arc<Mutex<ChildStdin>>, thread: Arc<(Mutex<CodexState>, std::sync::Condvar)>, n: u64, effort: String }
-#[derive(Default)] struct CodexState { thread: Option<String>, turn: Option<String>, failed: bool, interrupt: bool }
+/// Codex folds a message that arrives during a reply into that reply, so messages are handed over one at a time.
+#[derive(Default)] pub struct CodexState { pub thread: Option<String>, turn: Option<String>, failed: bool, interrupt: bool, busy: bool, queue: std::collections::VecDeque<Value> }
+impl CodexState {
+    /// A new message: returns it if it can go now, else keeps it for later.
+    pub fn offer(&mut self, m: Value) -> Option<Value> { if self.busy { self.queue.push_back(m); None } else { self.busy = true; Some(m) } }
+    fn cut(&self) -> Value { json!({"id":9,"method":"turn/interrupt","params":{"threadId":self.thread,"turnId":self.turn}}) }
+    /// The reply has begun. Returns the interruption that was asked for before it had a name.
+    pub fn started(&mut self, turn: &str) -> Option<Value> { self.turn = Some(turn.into()); std::mem::take(&mut self.interrupt).then(|| self.cut()) }
+    /// The reply is over. Returns the next message to send.
+    pub fn ended(&mut self) -> Option<Value> { self.turn = None; self.interrupt = false; let m = self.queue.pop_front(); self.busy = m.is_some(); m }
+    /// Stop the current reply. With no reply under way there is nothing to stop, and the next one must not suffer for it.
+    pub fn stop(&mut self) -> Option<Value> { if self.turn.is_some() { Some(self.cut()) } else { self.interrupt = self.busy; None } }
+}
 
 fn codex(model: &str, effort: &str, ssh: Option<&str>, tier: Option<&str>, system: &str, sink: Sink) -> Result<Codex, String> {
     let mut c;
     if let Some(h) = ssh {
         c = Command::new("ssh");
         // The far side also starts from an empty environment, so a key set over there cannot leak in.
-        c.args(["-T", "-o", "BatchMode=yes", h, "mkdir -p /tmp/noground && cd /tmp/noground && exec env -i HOME=\"$HOME\" USER=\"$USER\" PATH=\"$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin\" codex app-server -c 'mcp_servers={}' -c 'web_search=\"disabled\"'"]);
-    } else { c = Command::new("codex"); c.args(["app-server", "-c", "mcp_servers={}", "-c", "web_search=\"disabled\""]).current_dir(std::env::temp_dir()); }
+        c.args(["-T", "-o", "BatchMode=yes", h, "mkdir -p /tmp/noground && cd /tmp/noground && exec env -i HOME=\"$HOME\" USER=\"$USER\" PATH=\"$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin\" codex app-server"]);
+        c.arg(codex_args().iter().map(|a| format!("-c '{a}'")).collect::<Vec<_>>().join(" "));
+    } else { c = tool("codex"); c.arg("app-server").args(codex_args().into_iter().flat_map(|a| ["-c".into(), a])).current_dir(std::env::temp_dir()); }
     let (p, w, lines) = spawn(c)?;
     let w = Arc::new(Mutex::new(w));
     let st = Arc::new((Mutex::new(CodexState::default()), std::sync::Condvar::new()));
@@ -109,21 +153,25 @@ fn codex(model: &str, effort: &str, ssh: Option<&str>, tier: Option<&str>, syste
             if v["id"].is_u64() && v.get("error").is_some() { return fail(v["error"]["message"].as_str().unwrap_or("Codex error").into()) }
             match v["id"].as_u64() {
                 Some(1) => { put(&w2, &json!({"method":"initialized","params":{}})); put(&w2, &json!({"id":2,"method":"account/read","params":{}})) }
-                Some(2) => { if let Err(e) = keyguard::codex_ok(&v["result"]) { return fail(e) } put(&w2, &json!({"id":3,"method":"thread/start","params":start})) }
+                Some(2) => { if let Err(e) = keyguard::codex_ok(&v["result"]) { return fail(e) } put(&w2, &json!({"id":4,"method":"config/read","params":{}})) }
+                Some(4) => { start["config"] = codex_no_servers(&v["result"]); put(&w2, &json!({"id":3,"method":"thread/start","params":start})) }
                 Some(3) => { st2.0.lock().unwrap().thread = v["result"]["thread"]["id"].as_str().map(Into::into); st2.1.notify_all() }
                 _ => {}
             }
             let q = &v["params"];
             match v["method"].as_str().unwrap_or("") {
                 "turn/started" => {
-                    let mut s = st2.0.lock().unwrap();
-                    s.turn = q["turn"]["id"].as_str().map(Into::into);
-                    if std::mem::take(&mut s.interrupt) { put(&w2, &json!({"id":9,"method":"turn/interrupt","params":{"threadId":s.thread,"turnId":s.turn}})) }
+                    let cut = st2.0.lock().unwrap().started(q["turn"]["id"].as_str().unwrap_or(""));
+                    if let Some(c) = cut { put(&w2, &c) }
                 }
                 "item/agentMessage/delta" => if let Some(t) = q["delta"].as_str() { sink(Out::Delta(t.into())) },
                 "thread/tokenUsage/updated" => { let u = &q["tokenUsage"]["last"]; let n = |k: &str| u[k].as_u64().unwrap_or(0); usage = Usage { input: n("inputTokens").saturating_sub(n("cachedInputTokens")), cached: n("cachedInputTokens"), output: n("outputTokens") } }
                 "error" if q["willRetry"] != true => return fail(q["error"]["message"].as_str().unwrap_or("Codex error").into()),
-                "turn/completed" => { st2.0.lock().unwrap().turn = None; sink(Out::End { normal: q["turn"]["status"] == "completed", usage: std::mem::take(&mut usage) }) }
+                "turn/completed" => {
+                    let next = st2.0.lock().unwrap().ended();
+                    sink(Out::End { normal: q["turn"]["status"] == "completed", usage: std::mem::take(&mut usage) });
+                    if let Some(m) = next { put(&w2, &m) }
+                }
                 _ => {}
             }
         }
@@ -134,19 +182,16 @@ fn codex(model: &str, effort: &str, ssh: Option<&str>, tier: Option<&str>, syste
 impl Session for Codex {
     fn send(&mut self, jpeg: Option<&[u8]>, text: &str) {
         let g = self.thread.0.lock().unwrap();
-        let (g, _) = self.thread.1.wait_timeout_while(g, Duration::from_secs(15), |s| s.thread.is_none() && !s.failed).unwrap();
+        let (mut g, _) = self.thread.1.wait_timeout_while(g, Duration::from_secs(15), |s| s.thread.is_none() && !s.failed).unwrap();
         let Some(t) = g.thread.clone() else { return }; // the reader already reported why
         let mut input = vec![];
         if let Some(j) = jpeg { input.push(json!({"type":"image","url":format!("data:image/jpeg;base64,{}", b64(j))})) }
         input.push(json!({"type":"text","text":text}));
         self.n += 1;
-        put(&self.w, &json!({"id":self.n,"method":"turn/start","params":{"threadId":t,"effort":self.effort,"input":input}}));
+        let m = json!({"id":self.n,"method":"turn/start","params":{"threadId":t,"effort":self.effort,"input":input}});
+        if let Some(m) = g.offer(m) { put(&self.w, &m) }
     }
-    fn interrupt(&mut self) {
-        let mut s = self.thread.0.lock().unwrap();
-        self.n += 1;
-        if s.turn.is_some() { put(&self.w, &json!({"id":self.n,"method":"turn/interrupt","params":{"threadId":s.thread,"turnId":s.turn}})) } else { s.interrupt = true }
-    }
+    fn interrupt(&mut self) { let cut = self.thread.0.lock().unwrap().stop(); if let Some(c) = cut { put(&self.w, &c) } }
 }
 
 // ---- A model on the user's own computer (llama.cpp and compatible servers) ----

@@ -1,0 +1,21 @@
+diff --git a/clients/core/src/runner.rs b/clients/core/src/runner.rs
+index 2fa5de3..1d7fe2f 100644
+--- a/clients/core/src/runner.rs
++++ b/clients/core/src/runner.rs
+@@ -60,7 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
+     // (Client::poll_user before every command); drive points and keys
+     // refused outside the target in Private mode (keys::require_on_target).
+     // All are built and tested with fakes; none has run on Windows yet.
+-    if a.mode == Mode::Drive {
++    if a.mode == Mode::Drive && std::env::var("FREEFALL_BENCH_DRIVE").is_err() {
+         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+     }
+     // Background acts only on a bound app, and only --private binds one: a full
+@@ -172,6 +172,7 @@ pub fn run_with_output(
+     }
+     let mut cfg = ClientConfig::new(client_name);
+     cfg.mode = a.mode;
++    cfg.drive_consent = a.mode == Mode::Drive;
+     if let Some(name) = &a.private {
+         // Select once. Capture still checks the bound instance on every frame.
+         let display = if cfg.platform.as_deref() == Some("windows") {

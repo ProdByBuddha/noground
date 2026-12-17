@@ -67,6 +67,8 @@ More things that help:
 - **Following.** If the thing Claude pointed at has moved but looks the same, the click goes to where it is now. If two things look alike, nothing is clicked and Claude looks again.
 - **Video.** When something is moving, the picture includes four small frames from the last second, so Claude can see direction.
 
+**Next to Freefall**, another open project, with the same model, plan and screen: 40 targets in 9.5 s against 28.4 s, a form in 6.5 s against 17.6 s, with 17% and 38% of the tokens. On a jumping target it landed 66 hits against 26, for more tokens in total but a third fewer per hit. Freefall made no wrong click; noground made one, and got one form answer wrong. The test pages are ours and Freefall's Linux version is a preview, so read the [details](docs/RESULTS.md#next-to-freefall-december-16-2026).
+
 Full numbers, conditions and the comparison with Skydive are in [docs/RESULTS.md](docs/RESULTS.md).
 
 Why it is cheap: nothing is sent while the screen is still, an action costs about three tokens because points are plain digits, and one reply can hold dozens of actions.
@@ -81,7 +83,8 @@ That does not cover everything:
 - The first run of a new build needs a minute or so before planning ahead works, while macOS prepares its text reader.
 - On Linux there are no button labels or planning ahead yet, so only the app list and the model's own judgement protect you.
 - Linux means X11 for now. The Wayland desktop is not supported.
-- Codex support is written but has not completed a live run.
+- Codex works on a ChatGPT plan, tested on the Linux screen. On the Mac, replies and interruptions were tested, but not clicking. It is slower than Claude Sonnet.
+- If a page is slow to redraw, the next look can show things that were already clicked, and they may be clicked again.
 - Voice was tested with recorded computer speech and added noise, not yet with a person in a real room. On Linux, spoken commands were tested the same way, not yet with a live microphone.
 - The camera was tested with a made-up video feed, not yet with a real webcam. Spoken replies were tested into a file, not through speakers.
 - Local Qwen 4 connects and aims well, but does not follow the instructions reliably.

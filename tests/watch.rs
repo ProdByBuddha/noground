@@ -51,3 +51,18 @@ fn play(w: &mut Watch, from: u64, secs: f64, draw: impl Fn(f64, &mut Pic)) -> Ve
     });
     for k in 0..6 { let at = 4000 + k * 6000; assert!(woke.iter().any(|w| (at..at + 700).contains(&w.0)), "sign {k} at {at} ms was missed: {:?}", woke.iter().map(|w| w.0).collect::<Vec<_>>()); }
 }
+
+#[test] fn the_screen_is_told_once_and_small_buttons_count() {
+    let mut w = Watch::screen();
+    // A small button (about 40 by 16 pixels of 640) appears and stays.
+    let woke = play(&mut w, 0, 8.0, |t, p| { if t > 4.0 { p.rect(300, 200, 40, 16, [240, 240, 240]); } });
+    assert_eq!(woke.len(), 1, "{woke:?}"); assert!((4000..5200).contains(&woke[0].0), "{woke:?}");
+    // A panel slides in over 0.8 s: told at the start, at most once more when it has arrived.
+    let mut w = Watch::screen();
+    let woke = play(&mut w, 0, 10.0, |t, p| { if t > 4.0 { let k = ((t - 4.0) / 0.8).min(1.0); p.rect(640 - (300.0 * k) as usize, 40, 300, 280, [230, 230, 240]); } });
+    assert!((1..=2).contains(&woke.len()) && woke[0].0 < 4500, "{woke:?}");
+    // A change that never stops moving is still told within three seconds.
+    let mut w = Watch::screen(); play(&mut w, 0, 4.0, |_, _| ());
+    let woke = play(&mut w, 4000, 8.0, |t, p| { let k = (t * 3.0) as usize % 5; p.rect(40 + k * 100, 60 + k * 30, 120, 120, [250, 250, 250]); });
+    assert!(!woke.is_empty() && woke[0].0 < 7200, "{woke:?}");
+}

@@ -32,7 +32,7 @@ Low Power Mode held the screen at 60 Hz and Chrome at about 30 frames a second, 
 OpenAI says Skydive can click "over 300 times per minute" in its Fastest mode, on a test where the model clicks a moving target. It has not said whether that counts landed hits, and we have not run Skydive on our page.
 - With a fresh look for every click, noground is **slower**: 90 a minute at best.
 - With a reflex it is **faster**: 1,156 a minute on a drifting target. That is a different thing: the model sets the rule once and local code carries it out.
-- Terra (through Codex) has not been measured yet. That is next.
+- Terra, through Codex, is slower than Sonnet here. See "Codex" below.
 
 ## Update, December 16, 2026
 
@@ -137,19 +137,74 @@ In run 1 Claude wrote a rule for jumping after its first crash, moved it as the 
 
 ## Knowing when to look, on real footage (December 16, 2026)
 
-The clips in "Knowing when to look" were made up. This is the same method with the same settings on real recordings that were not used to tune it: 8 apps and websites (127 changes, 13.5 quiet minutes), and 23 people and rooms from the AMI and MEVA recordings (193 events such as sitting down, entering or picking something up, 94 quiet minutes). The comparison is a plain timer that looks equally often.
+The clips in "Knowing when to look" were made up. This is the same method on real recordings that were not used to tune it: 8 apps and websites (127 changes, 13.5 quiet minutes), and 23 people and rooms from the AMI and MEVA recordings (193 events such as sitting down, entering or picking something up, 94 quiet minutes). The comparison is a plain timer that looks equally often.
+
+**Correction:** the first version of this table came from a Python copy that left out two shortcuts in the released code, and they mattered more than we thought. These numbers come from the app's own code. A reply takes about 1.5 s, and it cannot look again during one.
 
 | | looks per quiet minute | caught | caught within 1 s |
 |---|---|---|---|
-| Screens: noground | 12.6 | 84% | 74% |
-| Screens: timer, every 5 s | 12.1 | 51% | 21% |
-| People: noground | 40.1 | 93% | 80% |
-| People: timer, every 1.5 s | 40.1 | 100% | 68% |
+| Screens: 0.3.1 | 13.1 | 97% | 40% |
+| **Screens: 0.4.0** | **11.4** | **95%** | **65%** |
+| Screens: timer looking as often | 11.4 | 47% | 19% |
+| People: noground | 36.4 | 96% | 62% |
+| People: timer looking as often | 36.4 | 100% | 61% |
 
 "Caught" means a look from 0.5 s before to 2 s after the change began.
 
-**On screens it is much better than a timer. On people it is not:** it reacts a little sooner, but it looks just as often, and a timer misses less. It is also weak on short result text (42% caught) and small pop-up notices (62%). Other settings gave fewer looks only by missing more, so the settings have not changed. These numbers come from a Python copy of the method, which leaves out two small shortcuts in the Rust version.
+**What changed in 0.4.0, for screens only:** it waits for a change to finish before reporting it again, and a small change counts once it has stayed for 0.8 s. The settings were chosen on other recordings. The price was two more misses out of 127 changes. We had scored close variants on these recordings before settling on this one, so expect slightly less on new ones.
+
+**On screens it is much better than a timer. On people it is not:** a timer that looks as often misses less and is about as quick. None of 72 other settings we tried on other recordings fixed that, so the camera keeps the old ones.
 
 An earlier version of this page gave 17 looks per quiet minute for 70% of movements and gestures. That number is withdrawn: about half of the missed hand movements could not be seen from that camera.
 
 **Can a learned model do better?** We trained a 5.8M-parameter one to find out and published it with its scores in [look-gate](../look-gate/README.md). On screens it is about level with noground's own rule. For people sitting down or standing up at a webcam, a simple check for large movements did better than the model. That check misses most changes between hand signs, so noground keeps its current rule and does not use the model.
+
+## Codex (December 16, 2026)
+
+noground now runs on a ChatGPT plan through the Codex CLI. Hits in two 30 s runs each on the Linux machine, which was heavily loaded by other work at the time, so compare the rows with each other and not with the tables above.
+
+| model | jumping target | drifting target |
+|---|---|---|
+| GPT-6.1 Terra | 13, 14 | 5, 7 |
+| GPT-6.1 Terra, priority tier | 18, 21 | 14, 10 |
+| Claude Sonnet 5.5 | 37, 29 | 26, 14 |
+
+All three clicked 40 of 40 still targets in every run. In one priority-tier run the overloaded page redrew about a second late, the next look still showed old targets, and some were clicked twice (66 clicks for 40 targets). A second round gave GPT-6 Luna 13 and 14, Terra 16 and 14 (both on the priority tier) and Haiku 5.5 3 and 10, so Terra stays the default for Codex.
+
+**What the first live runs broke.** Codex hung at the start because two messages sent close together became one, a late stop cancelled the next reply, and Codex was not found when noground was opened from the Finder. All are fixed and tested. A session also carried 27,600 tokens before any work, because Codex loads its own tools and skills. Turning off what noground does not use brought that to about 13,000 on the Mac and 7,500 on Linux, most of it the user's own `AGENTS.md`.
+
+## Next to Freefall (December 16, 2026)
+
+[Freefall](https://github.com/walidboulanouar/freefall) is another open alternative to Skydive. We ran both on the same ChatGPT plan with the same model (GPT-6.1 Terra, low effort), the same Linux screen, pages and wording, three runs each, taking turns. Tokens are Codex's own counts, read the same way for both. Freefall cannot use a Claude subscription, so the Claude column is only there to show what noground does with it.
+
+| | Freefall, Terra | noground, Terra | noground, Claude Sonnet 5.5 |
+|---|---|---|---|
+| jumping target, hits in 30 s | 8, 10, 8 | 23, 19, 24 | 55, 59, 64 |
+| drifting target, hits in 30 s | none landed | 22, 20, 21 | 46, 44, 38 |
+| 40 still targets, time to finish | 28.4 s | 9.5 s | 3.1 s |
+| form with 7 answers, time to finish | 17.6 s | 6.5 s | 1.9 s |
+| form, answers right | 7, 7, 7 | 6, 7, 7 | 7, 7, 7 |
+| waiting 45 s for a button, time to click it | 4.2 s | 1.6 s | 0.4 s |
+| clicks in the wrong place | 0 | 1 | 0 |
+
+Times are medians. "Time to finish" includes the first look.
+
+**Tokens per run**, on average. Cached tokens are far cheaper, so both counts matter.
+
+| | Freefall, Terra: all / not cached | noground, Terra: all / not cached | noground, Claude: all / not cached |
+|---|---|---|---|
+| jumping target, per hit | 21,700 / 3,400 | 14,400 / 650 | 14,700 / 620 |
+| drifting target, per hit | no hits | 14,500 / 650 | 15,700 / 650 |
+| 40 still targets | 171,300 / 30,300 | 28,900 / 3,500 | 21,500 / 3,500 |
+| form | 100,200 / 11,900 | 37,900 / 4,200 | 21,200 / 1,800 |
+| waiting 45 s | 256,300 / 10,700 | 56,100 / 4,600 | 38,900 / 2,500 |
+
+Over a whole 30 s jumping run noground used **more** tokens in total (316,000 against 188,000), because it looked more than twice as often. Codex does not report replies that are cut off, so each one is counted as one more request the size of the last, for both.
+
+**Why they differ.** Freefall starts a new conversation for every look and makes two requests per look. noground keeps one conversation, so most of it is cached. Freefall writes at most six actions per look; noground has no such limit. And while nothing changes, noground does not send a picture.
+
+**Where Freefall does better.** It made no wrong click and got every answer right. It also cancels a click if its picture is more than 1.5 s old and the target area has changed. That is careful, and it is also why nothing landed on the drifting target: it aimed about 60 times and cancelled every one. It offers more than we tested, including any model by API key, instant commands without a model, and a finished Mac app.
+
+**Be fair to it:** the test pages are ours, apart from the form they suit fast clicking, and three runs is few. Its Linux version is a preview, and its Mac app may do better. The Linux client has no way to allow mouse control, so we allowed it with a [small patch](../bench/freefall/freefall-drive.patch), turned its approval questions off and raised its limit of 10 turns. It sends one picture a second there; sending four did not help (8, 7 and 7 hits). noground was told not to use its reflex, which would have raised its scores. Freefall at commit 4ddb9ab; the code for this test is in [bench/freefall](../bench/freefall).
+
+**What the comparison taught us.** noground had two mistakes in it: it typed `t` in a list and got Tuesday instead of Thursday, and it clicked where it guessed a button would appear. Both came from its instructions and are fixed in 0.4.0. Rerun with the fixes: five of five forms fully right, and five of five waits with no wrong click. The tables above are from before the fixes.
