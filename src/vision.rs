@@ -131,12 +131,14 @@ impl Thumb {
     }
 }
 
-/// Picks what the screen showed at each of `STRIP_AGES`. Nothing is returned unless the screen really was moving.
+/// Picks what the screen showed at each of `STRIP_AGES`. Nothing is returned unless the screen was moving steadily.
 pub fn strip(seen: &std::collections::VecDeque<Thumb>, now: u64) -> Option<Vec<Thumb>> {
-    if seen.iter().filter(|t| t.t + 1000 >= now).count() < 4 { return None }
+    // Steady movement brings a new picture about every tenth of a second. A thing that jumped once or twice, such as
+    // a target after a click, is clear from the newest picture alone, and the strip would only add tokens.
+    if seen.iter().filter(|t| t.t + 1000 >= now).count() < 6 { return None }
     // Frames arrive only on change, so the screen at time T is the newest frame from before T.
     let v: Vec<Thumb> = STRIP_AGES.iter().filter_map(|a| seen.iter().rev().find(|t| t.t + a <= now).or(seen.front()).cloned()).collect();
-    (v.len() == STRIP && v.windows(2).filter(|w| !Arc::ptr_eq(&w[0].px, &w[1].px)).count() >= 2).then_some(v)
+    (v.len() == STRIP && v.windows(2).all(|w| !Arc::ptr_eq(&w[0].px, &w[1].px))).then_some(v)
 }
 
 /// Adds the strip under the picture. Returns false, changing nothing, if the result would be too tall for three-digit points.

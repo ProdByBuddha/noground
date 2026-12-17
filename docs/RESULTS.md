@@ -221,3 +221,26 @@ Over a whole 30 s jumping run noground used **more** tokens in total (316,000 ag
 **Be fair to it:** the test pages are ours, apart from the form they suit fast clicking, and three runs is few. Its Linux version is a preview, and its Mac app may do better. The Linux client has no way to allow mouse control, so we allowed it with a [small patch](../bench/freefall/freefall-drive.patch), turned its approval questions off and raised its limit of 10 turns. It sends one picture a second there; sending four did not help (8, 7 and 7 hits). noground was told not to use its reflex, which would have raised its scores. Freefall at commit 4ddb9ab; the code for this test is in [bench/freefall](../bench/freefall).
 
 **What the comparison taught us.** noground had two mistakes in it: it typed `t` in a list and got Tuesday instead of Thursday, and it clicked where it guessed a button would appear. Both came from its instructions and are fixed in 0.4.0. Rerun with the fixes: five of five forms fully right, and five of five waits with no wrong click. The tables above are from before the fixes.
+
+## Cheaper looks (December 17, 2026)
+
+Every look re-reads the whole conversation, so anything that stays in it is paid for again and again. Three changes cut that:
+
+- The two practice turns at the start of each conversation now carry a 192x108 thumbnail instead of the full 768x724 picture. They stay in the history, so the full picture was re-read on every later look.
+- A conversation's first real look is always the full picture. Before, the full picture went to the old conversation just before it was replaced.
+- The motion strip under the picture appears only for steady movement (at least six new screen pictures in the last second, and all four strip pictures different), not for a thing that jumped once or twice.
+
+Claude Sonnet 5.5 on the Linux screen, before and after, three seeds each, runs taken in turns. Prices as above, with all of Claude's uncached input priced as cache writes.
+
+| | before | after | before → after |
+|---|---|---|---|
+| jumping target, per hit | 0.30¢ (15.7¢ a run) | **0.26¢** (13.2¢ a run) | hits 51, 56, 48 → 51, 50, 51 |
+| 40 still targets, per run | 0.91¢ | **0.84¢** | 40 of 40 in every run |
+| form, per run | 0.82¢ | 0.82¢ | 7 of 7 in every run; 1.9–2.6 s → 2.1–2.5 s |
+| waiting 45 s, per run | 0.87¢ | **0.79¢** | no early clicks; reaction 417–717 ms → 553–1125 ms |
+
+Cached tokens per run fell by 15% on the jumping target (740,000 → 628,000) and by about a quarter on the short tasks (waiting 37,500 → 28,400; 40 targets 19,700 → 14,800). Median first reply was the same or faster in every mode. The 1,125 ms reaction was one slow reply from Claude (1.0 s for a 768x288 picture, the same picture as before); noground sent the look 55 ms after the button appeared.
+
+**What did not help.** Starting a new conversation every 16 looks instead of every 40 cut the jumping run to 0.23¢ a hit, but it made 2 fewer hits a run and the form took about 0.8 s longer, so it is not in. Prompt trimming was not tried: the prompt is cached across conversations and costs about 0.03¢ a look. JPEG quality does not change token counts, only the picture's size on the wire.
+
+**Limits.** This is about a 10–15% saving, not 2x. On the jumping target the floor is the new picture written on every look, about 0.12¢ at cache-write prices. Halving that needs smaller pictures, which has not been tested for accuracy on small targets. Three seeds is few, and a first test the same morning (with the 16-look change) showed before-costs about 20% higher, because the practice pictures were not yet cached across runs. Codex was not measured: the ChatGPT plan's five-hour limit was used up.

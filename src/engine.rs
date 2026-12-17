@@ -64,7 +64,7 @@ struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Watch, watched: u64, news_at: Option<Pt>, page: Option<Vec<crate::text::Word>>, pattern_says: Vec<String>, stirred: u64, tries: u32, acted_since: bool, typed: bool,
+    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Watch, watched: u64, news_at: Option<Pt>, page: Option<Vec<crate::text::Word>>, pattern_says: Vec<String>, stirred: u64, tries: u32, acted_since: bool, typed: bool, talked: Option<usize>,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -85,7 +85,7 @@ impl Engine {
         if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: crate::watch::Watch::screen(), eye: Default::default(), watched: 0, news_at: None, page: None, pattern_says: vec![], stirred: 0, tries: 0, acted_since: false, typed: false }
+            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: crate::watch::Watch::screen(), eye: Default::default(), watched: 0, news_at: None, page: None, pattern_says: vec![], stirred: 0, tries: 0, acted_since: false, typed: false, talked: None }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
@@ -209,6 +209,8 @@ impl Engine {
                 let dead = idle && waited >= 1.0; // a busy computer can take a while to show what we did
                 if !idle { (self.before, self.tries) = (None, 0) } else if dead && self.acted_since { self.tries += 1 }
                 self.acted_since = false;
+                // A conversation's first look is always the full picture: it has seen nothing yet, not even the practice picture.
+                if self.talked.replace(slot) != Some(slot) { self.small = 99 }
                 let j = self.picture();
                 self.stats.turns += 1;
                 let status = format!("{status}{}{}\n{}", match (dead, self.tries) { (true, 2..) => format!("\n{} tries in a row changed nothing on the screen. Do not repeat it. Look closer, or try another way", self.tries), (true, _) => format!("\nNothing on the screen has changed in the {waited:.1} s since your last action. {}", if self.typed { "Your text did not arrive: check where the keyboard focus is" } else { "It may not have registered: try it once more" }), _ => String::new() }, if j.is_some() { "" } else if self.stirred > 0 && self.hub.now() < self.stirred + 1000 { "\nNothing has changed on the screen yet, but your last action was less than a second ago." } else { "\nThe screen looks the same as in your last picture." }, self.clock());
@@ -251,8 +253,11 @@ impl Engine {
     }
 
     fn spawn(&mut self, i: usize, handoff: String) {
-        let gen = { let mut s = self.slots.lock().unwrap(); s[i].gen += 1; s[i].warm = 2; s[i].s = None; self.small = 99; s[i].gen };
-        let j = self.hub.latest().map(|f| { let m = Map::layout(f.w, f.h, Pt { x: f.w as f64 / 2.0, y: f.h as f64 / 2.0 }); jpeg(&compose(&f, &m, None), m.w, m.h) });
+        let gen = { let mut s = self.slots.lock().unwrap(); s[i].gen += 1; s[i].warm = 2; s[i].s = None; s[i].gen };
+        if self.talked == Some(i) { self.talked = None } // a new conversation in the same place
+        // The practice turns stay in the conversation and are read again on every later turn, so their picture is a small one.
+        // It still warms the way pictures go; the first real turn brings the full picture.
+        let j = self.hub.latest().map(|f| { let t = Thumb::of(&f); jpeg(&t.px, t.w, t.h) });
         let (hub, slots, kind, sys) = (self.hub.clone(), self.slots.clone(), self.o.kind.clone(), self.system.clone());
         std::thread::spawn(move || {
             let tx = Mutex::new(hub.tx.clone());
