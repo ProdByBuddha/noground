@@ -240,9 +240,11 @@ proptest! {
     let (a, b) = (noise(1, 0).frame(0), noise(2, 0).frame(1));
     let mut h = noise(4, 0); h.rect(200, 100, 120, 140, [200, 220, 250]); let h = h.frame(1);
     let f = Img::new(1600, 900, BG).frame(0); let mut m = Map::compact(1600, 900, Pt { x: 1.0, y: 1.0 }, 1); let mut rgb = compose(&f, &m, None);
-    assert!(add_camera(&mut rgb, &mut m, &h, &[a.clone(), b.clone()])); assert_eq!((rgb.len(), m.h), (768 * m.h * 3, 288 + 4 + 288));
+    assert!(add_camera(&mut rgb, &mut m, &[a.clone(), b.clone(), a.clone(), b.clone(), a.clone(), b.clone(), a.clone(), h])); assert_eq!((rgb.len(), m.h), (768 * m.h * 3, 288 + 4 + 218));
     for x in (0..768).step_by(40) { for y in 288..m.h { assert_eq!(m.to_screen(P { x, y: y as u16 }), None) } }
-    let k = ((292 + 136) * 768 + 208) * 3; assert_eq!(rgb[k..k + 3], [250, 220, 200], "the hand is where it should be");
+    // The newest picture is the last of eight, bottom right; the hand at (260, 170) of 640x360 lands at (576 + 78, 110 + 51) there.
+    let k = ((292 + 110 + 51) * 768 + 576 + 78) * 3; assert_eq!(rgb[k..k + 3], [250, 220, 200], "the hand is where it should be");
+    let k = ((292 + 51) * 768 + 78) * 3; assert_ne!(rgb[k..k + 3], [250, 220, 200], "and not in the oldest picture");
 }
 
 #[test] fn separate_changes_are_told_apart() {

@@ -243,4 +243,36 @@ Cached tokens per run fell by 15% on the jumping target (740,000 → 628,000) an
 
 **What did not help.** Starting a new conversation every 16 looks instead of every 40 cut the jumping run to 0.23¢ a hit, but it made 2 fewer hits a run and the form took about 0.8 s longer, so it is not in. Prompt trimming was not tried: the prompt is cached across conversations and costs about 0.03¢ a look. JPEG quality does not change token counts, only the picture's size on the wire.
 
-**Limits.** This is about a 10–15% saving, not 2x. On the jumping target the floor is the new picture written on every look, about 0.12¢ at cache-write prices. Halving that needs smaller pictures, which has not been tested for accuracy on small targets. Three seeds is few, and a first test the same morning (with the 16-look change) showed before-costs about 20% higher, because the practice pictures were not yet cached across runs. Codex was not measured: the ChatGPT plan's five-hour limit was used up.
+**Limits.** This is about a 10–15% saving, not 2x. On the jumping target the floor is the new picture written on every look, about 0.12¢ at cache-write prices. Halving that needs smaller pictures, which has not been tested for accuracy on small targets. Three seeds is few, and a first test the same morning (with the 16-look change) showed before-costs about 20% higher, because the practice pictures were not yet cached across runs.
+
+**Codex (GPT-6.1 Terra), measured later the same day.** Same machine and seeds taken in turns; Terra prices as above. Jump and form had three seeds each, grid and waiting six.
+
+| | before | after | before → after |
+|---|---|---|---|
+| jumping target, per hit | 0.137¢ (2.34¢ a run) | **0.119¢** (2.31¢ a run) | hits 16, 16, 19 → 20, 22, 16; no misses |
+| 40 still targets, per run, median | 0.61¢ | **0.50¢** (mean 0.57¢ → 0.56¢) | 40 of 40 in every run; median run time 8.5 s → 9.1 s |
+| form, per run | 0.59¢ | **0.44¢** | answers right 5, 7, 7 → 7, 7, 7 |
+| waiting 45 s, per run, mean | 0.75¢ | **0.49¢** | no early clicks; median reaction 1.5 s → 1.4 s |
+
+Two "after" runs were slower than every "before" run: 15.0 s for the 40 targets, and a 6.9 s reaction while waiting. In both, noground sent its looks on time and Codex took several seconds to answer (8 s for the first practice turn; 3 s and 5 s for two small pictures), and neither happened again in three more seeds. Terra was slower overall that day than on December 16 (16 to 22 jump hits against 19 to 24).
+
+## Hand gestures on a real camera (December 17, 2026)
+
+We played recorded webcam videos of people making hand gestures (the IPN Hand test set, CC BY 4.0) into noground as its camera, in real time, and asked Claude to say the name of each quick gesture: click, double click, throw up, down, left or right, open twice, zoom in, zoom out or grab. The test set was four 2-minute clips of four different people (46 labelled gestures), one run each. A gesture counts if Claude says its name between its start and 2.5 s after its end. "Family" also accepts click for double click and left for right. Costs are at API prices for Sonnet 5.5, from the token counts. Reproduce with `bench/camera/`.
+
+| | right name | right family | false alarms per minute | looks per minute | cost per minute | delay after the gesture, median (90%) |
+|---|---|---|---|---|---|---|
+| Before | 10 (22%) | 19 (41%) | 13.1 | 86 | $0.31 | 0.6 s (1.8 s) |
+| Before, with the new task text | 10 (22%) | 18 (39%) | 6.8 | 88 | $0.32 | 0.7 s (2.0 s) |
+| **New pictures and timing, new task text** | **28 (61%)** | **30 (65%)** | **4.0** | **45** | **$0.18** | **1.1 s (2.1 s)** |
+
+**What changed.**
+- **The pictures show the whole movement.** Before, Claude saw the camera now and twice before, over about a second. Now it sees 12 small pictures in time order. They start a little before the last movement began, or at the last look, and end now, so a gesture cut in two by one look is seen whole in the next. They show only the part of the room where things moved, weighted by how much moved, so the hand is large.
+- **It looks when a movement ends.** A new watcher for the camera (`Burst` in `src/watch.rs`) measures how much of the picture changes from one frame to the next. It asks for a look when a movement stops for a quarter of a second, or every 1.2 s while movement goes on, and never while everything is still. Before, almost any change in the room asked for a look.
+- **The task text describes each gesture and says what is not one** (pointing, raising or lowering the hand, moving it somewhere else). It also says that left and right are the person's own. The labels use the person's own left and right; the old task said "as seen in the camera picture", which turned them around.
+
+**Where each gain came from.** The new task text alone halved the false alarms but did not catch more gestures. Catching more came from the pictures and the timing. Shown only the frames of one gesture, cut out by hand from the labels, Claude named 73% right and 81% in the right family (37 gestures, 3 other people). Shown a 2-second stretch that ends just after the gesture, it named about 63% in the right family. Live, it gets 65%. So the timing still costs something: the pictures do not always fit the gesture as closely as a hand cut would.
+
+**How the settings were chosen.** The watcher's settings came from the movement in 48 other clips, which are not in the test set. Picture layouts and task texts were tried on two other people's clips, partly offline by asking Claude about single pictures, which costs about a tenth of a live run. The test clips were used only for the runs in the table.
+
+**Limits.** One dataset and one kind of framing: a laptop webcam, one person, upper body. Four people and one run per version, so a difference of a few gestures may be noise. The task text names this dataset's ten gestures; other gestures need their own descriptions. A look costs about 720 new tokens and 18,600 cached ones; the screen picture above the camera is half of the new tokens even when the screen has not changed.

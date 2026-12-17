@@ -17,6 +17,9 @@ pub trait Platform: Send + Sync {
     fn can_read(&self) -> bool { false }
 }
 
+/// Milliseconds of camera pictures kept, and how far back the pictures shown to the model may reach.
+const CAMERA_KEEP: u64 = 2500;
+
 pub enum In { Ev(Event), Frame, Backend(usize, u64, Out), Found(u32, Result<Option<Pt>, String>), Quit }
 
 /// The way in for everything that happens outside: new frames, the user, the models.
@@ -32,12 +35,12 @@ impl Hub {
         self.wake.notify_all();
         let _ = self.tx.send(In::Frame);
     }
-    /// A new picture from the camera. Keeps about a second of them, and reports only real movement.
+    /// A new picture from the camera. Keeps the last two and a half seconds of them, at up to 15 a second.
     pub fn on_camera(&self, w: usize, h: usize, px: Vec<u8>) {
         let f = Frame { w, h, t: self.now(), px: Arc::new(px) };
         let mut c = self.camera.lock().unwrap();
-        if c.back().is_some_and(|b| f.t < b.t + 90) { return }
-        c.push_back(f); if c.len() > 12 { c.pop_front(); } drop(c);
+        if c.back().is_some_and(|b| f.t < b.t + 60) { return }
+        let t = f.t; c.push_back(f); while c.front().is_some_and(|a| a.t + CAMERA_KEEP < t) { c.pop_front(); }
     }
     pub fn latest(&self) -> Option<Frame> { self.frame.lock().unwrap().0.clone() }
     /// Called on the thread that sees the user's own input, so it takes effect before the scheduler even hears about it.
@@ -64,7 +67,7 @@ struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Watch, watched: u64, news_at: Option<Pt>, page: Option<Vec<crate::text::Word>>, pattern_says: Vec<String>, stirred: u64, tries: u32, acted_since: bool, typed: bool, talked: Option<usize>,
+    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Burst, eye_t: u64, span: Option<(f64, f64)>, watched: u64, news_at: Option<Pt>, page: Option<Vec<crate::text::Word>>, pattern_says: Vec<String>, stirred: u64, tries: u32, acted_since: bool, typed: bool, talked: Option<usize>,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -85,7 +88,7 @@ impl Engine {
         if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: crate::watch::Watch::screen(), eye: Default::default(), watched: 0, news_at: None, page: None, pattern_says: vec![], stirred: 0, tries: 0, acted_since: false, typed: false, talked: None }
+            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: crate::watch::Watch::screen(), eye: Default::default(), eye_t: 0, span: None, watched: 0, news_at: None, page: None, pattern_says: vec![], stirred: 0, tries: 0, acted_since: false, typed: false, talked: None }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
@@ -157,7 +160,7 @@ impl Engine {
     fn picture(&mut self) -> Option<Vec<u8>> {
         let f = self.hub.latest()?;
         let s = self.os.scale();
-        let camera: Vec<Frame> = { let c = self.hub.camera.lock().unwrap(); let n = c.len(); [1, 5, 9].iter().filter_map(|b| c.get(n.wrapping_sub(*b)).cloned()).collect() };
+        let camera = self.camera_strip();
         let local = matches!(self.o.kind, Kind::Local { .. });
         let asked = self.look.take();
         // The eye goes where the model asked, else to what changed since it last looked, else to the last click.
@@ -165,7 +168,7 @@ impl Engine {
         // Something that moved changes two places: where it was, which is often where we just clicked, and where it is now.
         let away = |r: &&Rect| self.last.is_none_or(|p| p.x < r.x as f64 || p.y < r.y as f64 || p.x > (r.x + r.w) as f64 || p.y > (r.y + r.h) as f64);
         let news = self.news_at.take();
-        self.watch.looked(&f); if let Some(c) = camera.first() { self.eye.looked(c) }
+        self.watch.looked(&f);
         let area = news.and_then(|p| spots.iter().find(|r| p.x >= r.x as f64 && p.y >= r.y as f64 && p.x <= (r.x + r.w) as f64 && p.y <= (r.y + r.h) as f64)).or(spots.iter().find(away)).or(spots.first()).copied();
         let moved = area.map(|r| Pt { x: r.x as f64 + r.w as f64 / 2.0, y: r.y as f64 + r.h as f64 / 2.0 });
         let fits = |w: f64, h: f64| area.is_some_and(|r| r.w as f64 <= w && r.h as f64 <= h);
@@ -182,7 +185,7 @@ impl Engine {
         let ptr = self.os.pointer().map(|p| Pt { x: p.x * s, y: p.y * s });
         let mut rgb = compose(&f, &m, ptr);
         let moving = self.o.video && strip(&self.thumbs, self.hub.now()).is_some_and(|s| add_strip(&mut rgb, &mut m, &s));
-        let room = !camera.is_empty() && add_camera(&mut rgb, &mut m, &camera[0], &camera[1..]);
+        let room = !camera.is_empty() && add_camera(&mut rgb, &mut m, &camera);
         self.log(json!({"video": moving, "picture": [m.w, m.h], "camera": room}));
         let j = jpeg(&rgb, m.w, m.h);
         if let Ok(d) = std::env::var("NOGROUND_DEBUG") { let _ = std::fs::write(format!("{d}/look-{}.jpg", self.stats.turns), &j); }
@@ -336,9 +339,14 @@ impl Engine {
             let ours = self.last.is_some_and(|l| (l.x - p.x).abs() < w / 2.0 && (l.y - p.y).abs() < h / 2.0);
             if w * h > 0.025 * (f.0 * f.1) as f64 && w > 0.08 * f.0 as f64 && h > 0.06 * f.1 as f64 && !ours && now > self.stirred + 400 && self.waiting.is_none() { self.log(json!({"surprise": [p.x as i32, p.y as i32, w as i32, h as i32]})); self.feed(Event::Surprise { late: now > self.stirred + 2500 }) }
         }
-        let room = self.hub.camera.lock().unwrap().back().cloned();
-        if let Some(p) = room.and_then(|f| self.eye.step(&f, now)) { self.log(json!({"room": [p.x as i32, p.y as i32]})); self.feed(Event::News) }
+        // Every new camera picture, in order: the camera watcher needs each one to tell when a movement stops.
+        let new: Vec<Frame> = self.hub.camera.lock().unwrap().iter().filter(|f| f.t > self.eye_t).cloned().collect();
+        for f in new {
+            self.eye_t = f.t;
+            if let Some((a, b)) = self.eye.step(&f, f.t) { self.span = Some((a, b)); self.log(json!({"gesture": [a, b]})); self.feed(Event::News) }
+        }
     }
+    fn camera_strip(&mut self) -> Vec<Frame> { let c = self.hub.camera.lock().unwrap(); self.eye.strip(&c, self.span.take(), CAMERA_KEEP) }
     /// Lets timed lines go when their moment comes.
     fn run_timed(&mut self) {
         let now = self.hub.now();

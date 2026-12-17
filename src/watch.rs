@@ -119,3 +119,105 @@ impl Watch {
         Some(Pt { x: (x0 + x1) as f64 / 2.0 * f.w as f64 / nx as f64, y: (y0 + y1) as f64 / 2.0 * f.h as f64 / ny as f64 })
     }
 }
+
+/// Watches the camera for a burst of movement, such as a hand gesture, and says when it is over. Unlike `Watch`, it does not
+/// learn what usually moves: a person's hand moves all the time, and what matters is when one quick movement starts and stops.
+/// Tuned on IPN Hand recordings that are not used to test it; see docs/RESULTS.md.
+#[derive(Clone, Debug)]
+pub struct Burst {
+    /// How much of the picture must change from one frame to the next for it to count as movement, and how little for stillness.
+    pub high: f32, pub low: f32,
+    /// Seconds of stillness that end a movement, the shortest movement worth telling, and how long steady movement may go on
+    /// before it is told anyway (so that a gesture in the middle of pointing is not lost).
+    pub still: f64, pub shortest: f64, pub longest: f64,
+    /// The part of the picture shown is `crop` times the spread of the movement across, but at least `smallest` of it.
+    pub crop: f32, pub smallest: f32,
+    /// How many pictures to show, and how many seconds before the movement (or the last look) they reach back.
+    pub pictures: usize, pub before: f64,
+    prev: Vec<f32>, start: Option<f64>, last_moving: f64, told: f64,
+    /// How much moved in recent frames, and where: time, amount, middle across and down, and the spread across and down
+    /// (mean squared distance from the middle), all as shares of the picture.
+    moves: std::collections::VecDeque<(f64, f32, [f32; 4])>,
+    /// The share of the picture that moved in the last frame, and the middle of that movement as a share of width and height.
+    pub motion: f32, pub centre: (f32, f32),
+}
+impl Default for Burst {
+    fn default() -> Self { Burst { high: 0.03, low: 0.012, still: 0.25, shortest: 0.2, longest: 1.2, crop: 3.0, smallest: 0.25, pictures: 12, before: 0.4, prev: vec![], start: None, last_moving: 0.0, told: -1e9, moves: Default::default(), motion: 0.0, centre: (0.5, 0.5) } }
+}
+impl Burst {
+    /// Call with every camera picture. Returns the start and end of a movement, in seconds on the same clock, once it is over.
+    pub fn step(&mut self, f: &Frame, ms: u64) -> Option<(f64, f64)> {
+        const NX: usize = 64;
+        let now = ms as f64 / 1000.0;
+        let ny = (NX * f.h / f.w.max(1)).max(1);
+        let (bw, bh) = (f.w / NX, f.h / ny);
+        let mut g = Vec::with_capacity(NX * ny);
+        for j in 0..ny { for i in 0..NX {
+            let mut s = 0u32;
+            for y in (j * bh..(j + 1) * bh).step_by(3) { for x in (i * bw..(i + 1) * bw).step_by(3) { let c = f.at(x, y); s += c[0] as u32 + c[1] as u32 + 2 * c[2] as u32 } }
+            g.push(s as f32 / (4 * bh.div_ceil(3) * bw.div_ceil(3)).max(1) as f32);
+        } }
+        let prev = std::mem::replace(&mut self.prev, g);
+        if prev.len() != self.prev.len() { return None }
+        // The share of the picture that changed, after taking out an overall change in brightness.
+        let mut d: Vec<f32> = self.prev.iter().zip(&prev).map(|(a, b)| a - b).collect();
+        let mid = { let mut s = d.clone(); let m = s.len() / 2; *s.select_nth_unstable_by(m, f32::total_cmp).1 };
+        for x in d.iter_mut() { *x -= mid }
+        let moved: Vec<usize> = (0..d.len()).filter(|i| d[*i].abs() > 10.0).collect();
+        self.motion = moved.len() as f32 / d.len() as f32;
+        let n = moved.len().max(1) as f32;
+        self.centre = (moved.iter().map(|i| (i % NX) as f32 + 0.5).sum::<f32>() / n / NX as f32, moved.iter().map(|i| (i / NX) as f32 + 0.5).sum::<f32>() / n / ny as f32);
+        if self.motion > self.low {
+            self.last_moving = now;
+            let (cx, cy) = self.centre;
+            let sx = moved.iter().map(|i| ((i % NX) as f32 + 0.5) / NX as f32 - cx).map(|d| d * d).sum::<f32>() / n;
+            let sy = moved.iter().map(|i| ((i / NX) as f32 + 0.5) / ny as f32 - cy).map(|d| d * d).sum::<f32>() / n;
+            self.moves.push_back((now, self.motion, [cx, cy, sx, sy]));
+        }
+        while self.moves.front().is_some_and(|b| b.0 < now - 4.0) { self.moves.pop_front(); }
+        match self.start {
+            None if self.motion > self.high => { self.start = Some(now); None }
+            None => None,
+            Some(s) if now - self.last_moving >= self.still => {
+                self.start = None;
+                let (from, end) = (s.max(self.told), self.last_moving);
+                (end - from >= self.shortest).then(|| { self.told = now; (from, end) })
+            }
+            Some(s) if now - s.max(self.told) >= self.longest => { let from = s.max(self.told); self.told = now; Some((from, now)) }
+            Some(_) => None,
+        }
+    }
+    /// The part of the picture to show for what moved since `from` (seconds): its middle across and down, and its size, as shares
+    /// of the picture. Weighted by how much moved, so a hand that moves a lot counts for more than a head that moves a little.
+    /// None if nothing moved.
+    pub fn area(&self, from: f64) -> Option<(f32, f32, f32)> {
+        let m: Vec<_> = self.moves.iter().filter(|b| b.0 >= from).collect();
+        let all: f32 = m.iter().map(|b| b.1).sum();
+        if all <= 0.0 { return None }
+        let (cx, cy) = (m.iter().map(|b| b.1 * b.2[0]).sum::<f32>() / all, m.iter().map(|b| b.1 * b.2[1]).sum::<f32>() / all);
+        let sx = m.iter().map(|b| b.1 * (b.2[2] + (b.2[0] - cx).powi(2))).sum::<f32>() / all;
+        let sy = m.iter().map(|b| b.1 * (b.2[3] + (b.2[1] - cy).powi(2))).sum::<f32>() / all;
+        Some((cx, cy, (self.crop * sx.sqrt().max(sy.sqrt())).clamp(self.smallest, 1.0)))
+    }
+    /// Eight camera pictures for the model, oldest first, from the pictures kept (oldest first) and the last movement told. They reach back to a little before the last movement started, or the
+    /// last look, so that a gesture cut in two by one look is seen whole in the next. They show only the part of the room where
+    /// something moved, with room around it, so that a hand stays large enough to read.
+    pub fn strip(&self, c: &std::collections::VecDeque<Frame>, span: Option<(f64, f64)>, keep: u64) -> Vec<Frame> {
+        let Some(end) = c.back().map(|f| f.t) else { return vec![] };
+        let span = span.filter(|s| (s.1 * 1000.0) as u64 + 1500 > end);
+        let from = span.map_or(end.saturating_sub(1500), |s| ((s.0 - self.before).max(0.0) * 1000.0) as u64).min(end.saturating_sub(1000));
+        self.strip_from(c, from.max(end.saturating_sub(keep)))
+    }
+    /// Pictures from `from` (milliseconds) to the newest, evenly spread, around where things moved.
+    pub fn strip_from(&self, c: &std::collections::VecDeque<Frame>, from: u64) -> Vec<Frame> {
+        let Some(end) = c.back().map(|f| f.t) else { return vec![] };
+        let from = from.max(c[0].t).min(end);
+        let crop = self.area(from as f64 / 1000.0).map(|(cx, cy, w)| {
+            let f = &c[0];
+            let (x0, y0) = ((cx - w / 2.0).clamp(0.0, 1.0 - w), (cy - w / 2.0).clamp(0.0, 1.0 - w));
+            crate::vision::Rect { x: (x0 * f.w as f32) as usize, y: (y0 * f.h as f32) as usize, w: (w * f.w as f32) as usize, h: (w * f.h as f32) as usize }
+        });
+        let n = self.pictures as u64;
+        (0..n).map(|i| { let t = from + (end - from) * i / (n - 1); let f = c.iter().min_by_key(|f| f.t.abs_diff(t)).unwrap(); crop.map_or_else(|| f.clone(), |r| f.crop(r)) }).collect()
+    }
+}
