@@ -1,5 +1,5 @@
 //! What should and should not wake the model.
-use noground::{vision::{Frame, Pt}, watch::Watch};
+use noground::{vision::{Frame, Pt}, watch::{Burst, Watch}};
 use std::sync::Arc;
 
 const W: usize = 640; const H: usize = 360;
@@ -65,4 +65,53 @@ fn play(w: &mut Watch, from: u64, secs: f64, draw: impl Fn(f64, &mut Pic)) -> Ve
     let mut w = Watch::screen(); play(&mut w, 0, 4.0, |_, _| ());
     let woke = play(&mut w, 4000, 8.0, |t, p| { let k = (t * 3.0) as usize % 5; p.rect(40 + k * 100, 60 + k * 30, 120, 120, [250, 250, 250]); });
     assert!(!woke.is_empty() && woke[0].0 < 7200, "{woke:?}");
+}
+
+/// Plays `secs` of camera pictures at 12 a second through the gesture watcher; returns when it would look, and what it covers.
+fn burst(b: &mut Burst, secs: f64, draw: impl Fn(f64, &mut Pic)) -> Vec<(f64, (f64, f64))> {
+    (0..(secs * 12.0) as u64).filter_map(|i| { let ms = i * 1000 / 12; let mut p = Pic::new(60); draw(ms as f64 / 1000.0, &mut p); p.grain(i as u32 + 1); b.step(&p.frame(), ms).map(|s| (ms as f64 / 1000.0, s)) }).collect()
+}
+#[test] fn a_quick_gesture_is_told_once_when_it_is_over() {
+    let mut b = Burst::default();
+    // A hand swipes right from 3.0 to 3.8 s, then rests where it ended.
+    let woke = burst(&mut b, 8.0, |t, p| { let x = 100.0 + 300.0 * ((t - 3.0) / 0.8).clamp(0.0, 1.0); p.rect(x as usize, 150, 80, 100, [200, 170, 140]); });
+    assert_eq!(woke.len(), 1, "{woke:?}");
+    let (at, (from, to)) = woke[0];
+    assert!((3.8..4.4).contains(&at) && (2.9..3.2).contains(&from) && (3.6..3.9).contains(&to), "{woke:?}");
+}
+#[test] fn noise_alone_never_wakes_the_gesture_watcher() {
+    let mut b = Burst::default();
+    assert!(burst(&mut b, 10.0, |_, _| {}).is_empty());
+}
+#[test] fn steady_movement_is_still_looked_at_regularly() {
+    let mut b = Burst::default();
+    // A hand that never stops, like someone pointing around: looked at about every `longest` seconds, never more often.
+    let woke = burst(&mut b, 10.0, |t, p| { let x = 200.0 + 150.0 * (t * 3.0).sin(); p.rect(x as usize, 150, 80, 100, [200, 170, 140]); });
+    let gaps: Vec<f64> = woke.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    assert!(woke.len() >= 6 && gaps.iter().all(|g| *g >= b.longest - 0.1), "{woke:?}");
+}
+#[test] fn the_pictures_show_the_moving_hand_large() {
+    let mut b = Burst::default(); let mut kept = std::collections::VecDeque::new();
+    // A hand moves in the bottom right of the room; the pictures should zoom to it, not show the whole room.
+    let mut told = None;
+    for i in 0..60u64 { let ms = i * 1000 / 12; let t = ms as f64 / 1000.0; let mut p = Pic::new(60);
+        let x = 380.0 + 140.0 * ((t - 2.0) / 0.8).clamp(0.0, 1.0); p.rect(x as usize, 220, 100, 120, [200, 170, 140]); p.grain(i as u32 + 5);
+        let f = p.frame(); let f = Frame { t: ms, ..f }; kept.push_back(f.clone());
+        if let Some(s) = b.step(&f, ms) { told = Some(s); break } }
+    let strip = b.strip(&kept, told, 2500);
+    assert_eq!(strip.len(), b.pictures);
+    assert!(strip[0].w < W / 2 && (strip[0].w as f64 / strip[0].h as f64 - W as f64 / H as f64).abs() < 0.05, "cropped to the hand, in the camera's shape: {}x{}", strip[0].w, strip[0].h);
+    assert!(strip.windows(2).all(|w| w[0].t <= w[1].t), "in time order");
+}
+
+proptest::proptest! {
+    /// Wherever the movement is and however much there is, the pictures stay inside the camera picture and keep its shape.
+    #[test] fn the_crop_always_fits(x in 0usize..600, y in 0usize..330, w in 8usize..640, h in 8usize..360, dx in 1usize..60) {
+        let mut b = Burst::default(); let mut kept = std::collections::VecDeque::new(); let mut told = None;
+        for i in 0..40u64 { let ms = i * 1000 / 12; let mut p = Pic::new(60); let at = if i % 6 < 3 { x } else { (x + dx).min(W - 1) };
+            p.rect(at, y, w, h, [220, 200, 180]); let f = Frame { t: ms, ..p.frame() }; kept.push_back(f.clone()); told = b.step(&f, ms).or(told) }
+        let s = b.strip(&kept, told, 2500);
+        proptest::prop_assert_eq!(s.len(), b.pictures);
+        for f in &s { proptest::prop_assert!(f.w > 0 && f.h > 0 && f.w <= W && f.h <= H && f.px.len() == f.w * f.h * 4); }
+    }
 }

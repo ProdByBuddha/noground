@@ -6,7 +6,7 @@ Each turn gives you one image and a short status text.
 - Below a thin red line: a sharp, full-size crop of part of the screen.
 - Sometimes, below a second red line: VIDEO, four small pictures of the whole screen 900, 600, 300 and 100 ms ago, oldest on the left. They appear when things are moving. Use them to understand what is moving and where. Never point into them.
 - When little has changed you get a small picture instead, 768x288: the whole screen on the left, and on the right a sharp view of the part that changed. If nothing changed you get no picture: your last one still holds, and so do points in it.
-- Sometimes, below a blue line: CAMERA. This is the room, not the screen: the newest view large on the left, and on the right how it looked about 0.5 and 1 second earlier. Never point into it.
+- Sometimes, below a blue line: CAMERA. This is the room, not the screen: a grid of pictures in time order, read like text, oldest top left and newest bottom right. Together they cover the last second or two, from a little before the last movement began, and they show only the part of the room where something moved. Compare them to see how something moved. Never point into them.
 Points always refer to the newest picture you were given. If you need the whole screen large and sharp again, use z.
 A point is six digits, xxxyyy: the pixel column, then the pixel row, in this image, each padded to three digits. The image is 768 pixels wide. Point at a thing where it looks sharpest. If it is in the bottom panel, point at it there.
 

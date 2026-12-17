@@ -86,7 +86,7 @@ That does not cover everything:
 - Codex works on a ChatGPT plan, on Mac and Linux. It is slower than Claude Sonnet.
 - If a page is slow to redraw, the next look can show things that were already clicked, and they may be clicked again.
 - Voice was tested with recorded computer speech and added noise, not yet with a person in a real room. On Linux, spoken commands were tested the same way, not yet with a live microphone.
-- The camera was tested with a made-up video feed, not yet with a real webcam. Spoken replies were tested into a file, not through speakers.
+- The camera was tested with a made-up video feed and with recorded webcam videos of people making hand gestures (see docs/RESULTS.md), not yet with a live webcam. Spoken replies were tested into a file, not through speakers.
 - Local Qwen 4 connects and aims well, but does not follow the instructions reliably.
 
 ## Build and test

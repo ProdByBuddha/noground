@@ -221,3 +221,24 @@ Over a whole 30 s jumping run noground used **more** tokens in total (316,000 ag
 **Be fair to it:** the test pages are ours, apart from the form they suit fast clicking, and three runs is few. Its Linux version is a preview, and its Mac app may do better. The Linux client has no way to allow mouse control, so we allowed it with a [small patch](../bench/freefall/freefall-drive.patch), turned its approval questions off and raised its limit of 10 turns. It sends one picture a second there; sending four did not help (8, 7 and 7 hits). noground was told not to use its reflex, which would have raised its scores. Freefall at commit 4ddb9ab; the code for this test is in [bench/freefall](../bench/freefall).
 
 **What the comparison taught us.** noground had two mistakes in it: it typed `t` in a list and got Tuesday instead of Thursday, and it clicked where it guessed a button would appear. Both came from its instructions and are fixed in 0.4.0. Rerun with the fixes: five of five forms fully right, and five of five waits with no wrong click. The tables above are from before the fixes.
+
+## Hand gestures on a real camera (December 17, 2026)
+
+We played recorded webcam videos of people making hand gestures (the IPN Hand test set, CC BY 4.0) into noground as its camera, in real time, and asked Claude to say the name of each quick gesture: click, double click, throw up, down, left or right, open twice, zoom in, zoom out or grab. The test set was four 2-minute clips of four different people (46 labelled gestures), one run each. A gesture counts if Claude says its name between its start and 2.5 s after its end. "Family" also accepts click for double click and left for right. Costs are at API prices for Sonnet 5.5, from the token counts. Reproduce with `bench/camera/`.
+
+| | right name | right family | false alarms per minute | looks per minute | cost per minute | delay after the gesture, median (90%) |
+|---|---|---|---|---|---|---|
+| Before | 10 (22%) | 19 (41%) | 13.1 | 86 | $0.31 | 0.6 s (1.8 s) |
+| Before, with the new task text | 10 (22%) | 18 (39%) | 6.8 | 88 | $0.32 | 0.7 s (2.0 s) |
+| **New pictures and timing, new task text** | **28 (61%)** | **30 (65%)** | **4.0** | **45** | **$0.18** | **1.1 s (2.1 s)** |
+
+**What changed.**
+- **The pictures show the whole movement.** Before, Claude saw the camera now and twice before, over about a second. Now it sees 12 small pictures in time order. They start a little before the last movement began, or at the last look, and end now, so a gesture cut in two by one look is seen whole in the next. They show only the part of the room where things moved, weighted by how much moved, so the hand is large.
+- **It looks when a movement ends.** A new watcher for the camera (`Burst` in `src/watch.rs`) measures how much of the picture changes from one frame to the next. It asks for a look when a movement stops for a quarter of a second, or every 1.2 s while movement goes on, and never while everything is still. Before, almost any change in the room asked for a look.
+- **The task text describes each gesture and says what is not one** (pointing, raising or lowering the hand, moving it somewhere else). It also says that left and right are the person's own. The labels use the person's own left and right; the old task said "as seen in the camera picture", which turned them around.
+
+**Where each gain came from.** The new task text alone halved the false alarms but did not catch more gestures. Catching more came from the pictures and the timing. Shown only the frames of one gesture, cut out by hand from the labels, Claude named 73% right and 81% in the right family (37 gestures, 3 other people). Shown a 2-second stretch that ends just after the gesture, it named about 63% in the right family. Live, it gets 65%. So the timing still costs something: the pictures do not always fit the gesture as closely as a hand cut would.
+
+**How the settings were chosen.** The watcher's settings came from the movement in 48 other clips, which are not in the test set. Picture layouts and task texts were tried on two other people's clips, partly offline by asking Claude about single pictures, which costs about a tenth of a live run. The test clips were used only for the runs in the table.
+
+**Limits.** One dataset and one kind of framing: a laptop webcam, one person, upper body. Four people and one run per version, so a difference of a few gestures may be noise. The task text names this dataset's ten gestures; other gestures need their own descriptions. A look costs about 720 new tokens and 18,600 cached ones; the screen picture above the camera is half of the new tokens even when the screen has not changed.

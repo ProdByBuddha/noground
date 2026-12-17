@@ -15,6 +15,13 @@ pub struct Pt { pub x: f64, pub y: f64 } // native pixels
 pub struct Rect { pub x: usize, pub y: usize, pub w: usize, pub h: usize }
 
 impl Frame {
+    /// A copy of part of the picture.
+    pub fn crop(&self, r: Rect) -> Frame {
+        let (w, h) = (r.w.min(self.w - r.x.min(self.w)), r.h.min(self.h - r.y.min(self.h)));
+        let mut px = Vec::with_capacity(w * h * 4);
+        for y in r.y..r.y + h { let o = (y * self.w + r.x) * 4; px.extend_from_slice(&self.px[o..o + w * 4]) }
+        Frame { w, h, t: self.t, px: Arc::new(px) }
+    }
     #[inline] pub fn at(&self, x: usize, y: usize) -> [u8; 3] { let i = (y * self.w + x) * 4; [self.px[i], self.px[i + 1], self.px[i + 2]] }
 }
 
@@ -155,19 +162,23 @@ pub fn add_strip(rgb: &mut Vec<u8>, m: &mut Map, s: &[Thumb]) -> bool {
     true
 }
 
-/// The camera, under the picture: the newest view large on the left, two earlier ones small on the right.
-pub fn add_camera(rgb: &mut Vec<u8>, m: &mut Map, now: &Frame, before: &[Frame]) -> bool {
-    let (w, h) = (512, (512 * now.h / now.w.max(1)).min(288));
-    if m.w != GRID_W || m.h + GUTTER + h > 999 || now.w == 0 { return false }
+/// The camera, under the picture: views in time order, four to a row, read like text, oldest top left and newest bottom right.
+pub fn add_camera(rgb: &mut Vec<u8>, m: &mut Map, frames: &[Frame]) -> bool {
+    let (w, h) = (GRID_W / 4, GRID_W / 4 * 9 / 16);
+    let rows = frames.len().div_ceil(4);
+    let all = rows * (h + 2) - 2;
+    if m.w != GRID_W || m.h + GUTTER + all > 999 || frames.iter().any(|f| f.w == 0 || f.h == 0) { return false }
     let top = m.h + GUTTER;
     rgb.extend([0, 160, 255].repeat(m.w * GUTTER)); // blue line: what follows is the room, not the screen
-    rgb.resize(rgb.len() + m.w * h * 3, 0);
-    let mut put = |f: &Frame, x0: usize, y0: usize, w: usize, h: usize| for y in 0..h { for x in 0..w {
-        let c = f.at(x * f.w / w, y * f.h / h); let o = ((top + y0 + y) * GRID_W + x0 + x) * 3; rgb[o..o + 3].copy_from_slice(&[c[2], c[1], c[0]])
-    } };
-    put(now, 0, 0, w, h);
-    for (i, f) in before.iter().take(2).enumerate() { put(f, 516, i * (h / 2 + 2), 252, h / 2 - 2) }
-    m.h += GUTTER + h;
+    rgb.resize(rgb.len() + m.w * all * 3, 0);
+    for (k, f) in frames.iter().enumerate() {
+        let (x0, y0) = (k % 4 * w, k / 4 * (h + 2));
+        for y in 0..h { for x in 0..w {
+            let c = f.at(x * f.w / w, y * f.h / h); let o = ((top + y0 + y) * GRID_W + x0 + x) * 3;
+            rgb[o..o + 3].copy_from_slice(&if x == 0 && x0 > 0 { [0, 160, 255] } else { [c[2], c[1], c[0]] })
+        } }
+    }
+    m.h += GUTTER + all;
     true
 }
 
