@@ -77,6 +77,15 @@ def agent(tmp_path):
     return str(p)
 
 
+@pytest.fixture
+def slow_warm_agent(tmp_path):
+    """Like the real agent: it says it is ready first, and asks for its warm-up a moment later."""
+    p = tmp_path / "slow-agent"
+    p.write_text(FAKE_AGENT.replace('out({"ev": "open", "s": 1', 'import time; time.sleep(0.2)\nout({"ev": "open", "s": 1', 1))
+    p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    return str(p)
+
+
 def openai_sse(chunks, usage=(100, 80, 5), delay=0.0):
     async def body():
         for c in chunks:
@@ -242,6 +251,12 @@ async def test_a_stop_is_never_lost_and_never_hits_a_later_reply():
         def _used(self, u, task=-1):
             pass
 
+        def _warming_begin(self):
+            pass
+
+        def _warming_done(self):
+            pass
+
         def _event(self, e):
             pass
 
@@ -273,3 +288,16 @@ async def test_a_late_warm_up_is_not_billed_to_the_task(agent, tmp_path):
         r = await pc.run("click it", timeout=10)
         assert r.usage == Usage(input=20, cached=80, output=5) and r.calls == 1
         assert pc.usage == Usage(input=1020, cached=80, output=6), "the session total keeps the warm-up"
+
+
+async def test_a_warm_up_asked_after_ready_is_not_billed_to_the_first_task(slow_warm_agent, tmp_path):
+    async def h(req, body):
+        last = body["messages"][-1]["content"][-1]["text"]
+        if "Warm-up" in last:
+            return httpx.Response(200, content=openai_sse(["w\n"], usage=(1000, 0, 1)))
+        return httpx.Response(200, content=openai_sse(["1234", "56\n"], usage=(100, 80, 5)))
+    m, _ = model_with(h)
+    async with Computer(Local(":0"), m, agent=slow_warm_agent, remote_path=str(tmp_path / "a")) as pc:
+        r = await pc.run("click it", timeout=10)
+        assert r.usage == Usage(input=20, cached=80, output=5) and r.calls == 1
+        assert pc.usage == Usage(input=1020, cached=80, output=6)

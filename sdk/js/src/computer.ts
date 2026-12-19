@@ -75,16 +75,20 @@ export class Conversation {
   private async work(): Promise<void> {
     for await (const [image, text, task] of this.queue) {
       this.pending--;
-      this.history.push(this.c.model.user(image, text));
-      if (this.cut) {
-        // Stopped before it began: the message still happened, and the agent hears that the reply ended early.
-        this.cut = false;
-        this.history.push(this.c.model.assistant(""));
-        await this.c.tell({ op: "model_end", s: this.sid, normal: false, usage: emptyUsage() });
-        continue;
+      try {
+        this.history.push(this.c.model.user(image, text));
+        if (this.cut) {
+          // Stopped before it began: the message still happened, and the agent hears that the reply ended early.
+          this.cut = false;
+          this.history.push(this.c.model.assistant(""));
+          await this.c.tell({ op: "model_end", s: this.sid, normal: false, usage: emptyUsage() });
+          continue;
+        }
+        await this.answer(task);
+        if (this.c.closing) return;
+      } finally {
+        if (task === 0) this.c.warmingDone();
       }
-      await this.answer(task);
-      if (this.c.closing) return;
     }
   }
 
@@ -129,6 +133,7 @@ export class Conversation {
   send(image: string | null, text: string): void {
     if (!this.dead) {
       this.pending++;
+      if (this.c.task === 0) this.c.warmingBegin();
       this.queue.push([image, text, this.c.task]);
     }
   }
@@ -210,6 +215,13 @@ export class Computer {
   private runCalls = 0;
   /** Which task model calls belong to: a call counts toward the task during which it was asked. */
   task = 0;
+  /**
+   * Model calls the agent makes before the first task (its warm-up). start() waits for them, so they never count
+   * toward a task: the agent asks for them before it hears of the task, but they can reach us after.
+   */
+  private warming = 0;
+  private warmStarted = deferred<void>();
+  private warmDone = deferred<void>();
   /** Every token used since start(), warm-up included. A Result counts only the calls made during its task. */
   usage: Usage = emptyUsage();
   private events: Event[] = [];
@@ -247,6 +259,9 @@ export class Computer {
       await this.close();
       throw new Error(`the noground agent stopped: ${why}`);
     }
+    // The agent warms up right after it is ready. The first task's message waits behind the warm-up in the
+    // same conversation anyway, so waiting here costs nothing and keeps the warm-up out of the task's usage.
+    if ((await within(this.warmStarted.promise.then(() => true), 1)) === true) await within(this.warmDone.promise, 60);
   }
 
   /**
@@ -321,6 +336,18 @@ export class Computer {
     const next = this.writing.then(() => p.write(JSON.stringify(v)));
     this.writing = next.catch(() => {});
     return next;
+  }
+
+  /** @internal */
+  warmingBegin(): void {
+    this.warming += 1;
+    this.warmStarted.resolve();
+  }
+
+  /** @internal */
+  warmingDone(): void {
+    this.warming -= 1;
+    if (this.warming === 0) this.warmDone.resolve();
   }
 
   /** @internal */

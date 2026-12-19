@@ -90,6 +90,13 @@ async function task(text) {
 }
 
 out({ ev: "ready", screen: [1280, 800], version: "fake" });
+// Run as fake-agent-warm.mjs, it warms up like the real agent: a moment after it says it is ready.
+if (process.argv[1].endsWith("-warm.mjs")) {
+  setTimeout(() => {
+    const { s, c } = open("You are a test.");
+    void ask(s, c, "Warm-up. Reply with the single line: w");
+  }, 200);
+}
 const rl = createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   const v = JSON.parse(line);

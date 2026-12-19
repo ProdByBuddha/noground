@@ -57,21 +57,25 @@ class _Conversation:
             if item is None:
                 return
             image, text, task = item
-            self.history.append(self.c.model.user(image, text))
-            if self.cut:
-                # Stopped before it began: the message still happened, and the agent hears that the reply ended early.
-                self.cut = False
-                self.history.append(self.c.model.assistant(""))
-                await self.c._tell({"op": "model_end", "s": self.sid, "normal": False, "usage": Usage().as_dict()})
-                continue
-            self.current = asyncio.create_task(self._answer(task))
             try:
-                await self.current
-            except asyncio.CancelledError:
-                if self.c._closing:
-                    return
+                self.history.append(self.c.model.user(image, text))
+                if self.cut:
+                    # Stopped before it began: the message still happened, and the agent hears that the reply ended early.
+                    self.cut = False
+                    self.history.append(self.c.model.assistant(""))
+                    await self.c._tell({"op": "model_end", "s": self.sid, "normal": False, "usage": Usage().as_dict()})
+                    continue
+                self.current = asyncio.create_task(self._answer(task))
+                try:
+                    await self.current
+                except asyncio.CancelledError:
+                    if self.c._closing:
+                        return
+                finally:
+                    self.current = None
             finally:
-                self.current = None
+                if task == 0:
+                    self.c._warming_done()
 
     async def _answer(self, task: int) -> None:
         said: list[str] = []
@@ -97,6 +101,8 @@ class _Conversation:
 
     def send(self, image: Optional[str], text: str) -> None:
         if not self.dead:
+            if self.c._task == 0:
+                self.c._warming_begin()
             self.queue.put_nowait((image, text, self.c._task))
 
     def interrupt(self) -> None:
@@ -152,6 +158,11 @@ class Computer:
         self._usage = Usage()
         self._calls = 0
         self._task = 0
+        # Model calls the agent makes before the first task (its warm-up). start() waits for them, so they never
+        # count toward a task: the agent asks for them before it hears of the task, but they can reach us after.
+        self._warming = 0
+        self._warm_started = asyncio.Event()
+        self._warm_done = asyncio.Event()
         #: Every token used since start(), warm-up included. A Result counts only the calls made during its task.
         self.usage = Usage()
         self._events: list = []
@@ -179,6 +190,13 @@ class Computer:
             raise RuntimeError("the noground agent did not start; is there an X11 display in the sandbox?") from None
         if self.screen is None:
             raise RuntimeError(f"the noground agent stopped: {self.stats.get('error', 'no reason given')}")
+        # The agent warms up right after it is ready. The first task's message waits behind the warm-up in the
+        # same conversation anyway, so waiting here costs nothing and keeps the warm-up out of the task's usage.
+        try:
+            await asyncio.wait_for(self._warm_started.wait(), 1)
+            await asyncio.wait_for(self._warm_done.wait(), 60)
+        except asyncio.TimeoutError:
+            pass
 
     async def run(self, task: str, *, timeout: Optional[float] = None) -> Result:
         """Gives the model a task and waits until it is done, asks something, or needs approval."""
@@ -248,6 +266,15 @@ class Computer:
             return
         async with self._write:
             await self.proc.write(json.dumps(v, separators=(",", ":")))
+
+    def _warming_begin(self) -> None:
+        self._warming += 1
+        self._warm_started.set()
+
+    def _warming_done(self) -> None:
+        self._warming -= 1
+        if self._warming == 0:
+            self._warm_done.set()
 
     def _used(self, u: Usage, task: int = -1) -> None:
         """Counts a model call. It belongs to the task during which it was asked, so a warm-up that ends late

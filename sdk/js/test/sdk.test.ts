@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { mkdtemp, readdir } from "node:fs/promises";
+import { chmod, copyFile, mkdtemp, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -470,6 +470,26 @@ describe("endings", () => {
       assert.equal(r.status, "stuck");
       assert.equal(r.ok, false);
       assert.match(r.text, /^the same actions/);
+    } finally {
+      await pc.close();
+    }
+  });
+});
+
+describe("warm-up", () => {
+  test("a warm-up asked after ready is not billed to the first task", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ng-"));
+    const warm = join(dir, "fake-agent-warm.mjs");
+    await copyFile(FAKE, warm);
+    await chmod(warm, 0o755);
+    const pc = computer(undefined, { agent: warm, remotePath: warm });
+    await pc.start();
+    try {
+      const r = await pc.run("echo:hi", { timeout: 10 });
+      assert.equal(r.status, "done");
+      assert.deepEqual(r.usage, { input: 60, cached: 40, output: 7 });
+      assert.equal(r.calls, 1);
+      assert.deepEqual(pc.usage, { input: 120, cached: 80, output: 14 }, "the session total keeps the warm-up");
     } finally {
       await pc.close();
     }

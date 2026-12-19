@@ -54,7 +54,7 @@ Model: GPT-6.1 Terra at low effort, through Codex, for all three. Two seeds per 
 | | reaction, ms | 881, 753 | 828, 1,110 | 864, 1,218 |
 | | input tokens (uncached) | 50,986 (3,059) | 46,970 (2,204) | 50,985 (1,650) |
 
-Every run of every variant got every task right, with about the same tokens and time. The token counts are noground's own, and the SDK's count of what the API reported matched them exactly in every run.
+Every run of every variant got every task right, with about the same tokens and time. The token counts are noground's own, and they include the warm-up. In these runs, the SDK's count of what the API reported matched them exactly. Since December 19 the SDK leaves the warm-up out of a task's `usage` (it stays in the session total, `usage` on the computer), so a task's count is now lower than noground's own by the warm-up.
 
 **Clicking a jumping circle for 30 seconds** (model speed matters most here, and it varies from minute to minute). In the first rounds the SDK in Anthropic format got fewer hits: 21.8 on average against 25 for noground and 24.4 for the OpenAI format. The cause was a bug in the proxy, not the SDK. A reply that was stopped comes back to the proxy cut short, or as the placeholder "(stopped)" in Anthropic format, so the proxy did not recognize the chat and opened a fresh, uncached conversation. Once fixed, four more rounds in rotated order:
 
@@ -74,7 +74,7 @@ The differences are smaller than the spread from run to run, and no variant come
 ## Unit tests
 
 - Rust (`cargo test --test bridge`): the relay's line protocol, both request formats, warm-conversation matching (including a property test), stopping a reply when the reader leaves, and valid stream output.
-- Python (`sdk/python/tests/test_sdk.py`) and TypeScript (`sdk/js`, `npm test`): a fake agent and fake model APIs. They cover the history sent to the model, usage parsing, cache marking, interrupts, model errors, questions, approvals and steering. A stop that lands before a reply begins, during it, or after it ends gives each message exactly one ending, and only the stopped one ends early. Testing this found a real bug in both SDKs: a stop that came before the reply began was lost. It is fixed, and the test stays in the suite.
+- Python (`sdk/python/tests/test_sdk.py`) and TypeScript (`sdk/js`, `npm test`): a fake agent and fake model APIs. They cover the history sent to the model, usage parsing, cache marking, interrupts, model errors, questions, approvals and steering. A stop that lands before a reply begins, during it, or after it ends gives each message exactly one ending, and only the stopped one ends early. Testing this found a real bug in both SDKs: a stop that came before the reply began was lost. It is fixed, and the test stays in the suite. A second test covers an agent that asks for its warm-up a moment after it says it is ready, as the real one does. That warm-up could be counted toward the first task. Now `start()` waits for the warm-up to finish, which adds at most about half a second before the first task, since that task's message would wait behind the warm-up anyway.
 
 ## Not tested yet
 
