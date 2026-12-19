@@ -8,6 +8,12 @@ noground shows Claude (or GPT through Codex) a small picture of your screen and 
 
 [**Website and videos**](https://tcmartin.github.io/noground/) · [**Download for Mac or Linux**](https://github.com/tcmartin/noground/releases/latest) · [**SDK for Python and TypeScript**](#build-it-into-your-product)
 
+Install on Mac or Linux with one line. It checks the download against the release checksums and needs no sudo:
+
+```bash
+curl -fsSL https://tcmartin.github.io/noground/install.sh | sh
+```
+
 ## What you need
 
 - A Mac with Apple silicon on macOS 15 or later, or Linux with an X11 screen
