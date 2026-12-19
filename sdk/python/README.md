@@ -63,6 +63,7 @@ Any x86-64 Linux with X11 works, including Xvfb. The agent is a single static fi
 | `done` | finished; `text` says what it did | |
 | `asked` | the model has a question in `text` | `await pc.steer("answer")`, then `await pc.resume()` |
 | `confirm` | an action needs approval (see `strict`, `apps`) | `await pc.approve(id)`, or pass `on_confirm=` |
+| `stuck` | the same actions changed nothing three times, or every action was refused | rephrase the task, or look at the screen |
 | `stopped`, `timeout`, `error` | it ended early | |
 
 `on_event=` receives what happens as it happens: what the model says, each action, progress counts. `steer()` changes the task while it runs, and `stop()` stops it.

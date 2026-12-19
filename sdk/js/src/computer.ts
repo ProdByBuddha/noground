@@ -16,7 +16,7 @@ export type OnEvent = (e: Event) => void | Promise<void>;
 export type OnConfirm = (label: string) => boolean | Promise<boolean>;
 
 /**
- * How a task ended. `status` is done, asked (the model has a question; answer with `steer`), confirm (an action
+ * How a task ended. `status` is done, asked (the model has a question; answer with `steer`), stuck (the same actions changed nothing three times, or every action was refused), confirm (an action
  * waits for approval), stopped, timeout or error.
  */
 export class Result {
@@ -403,6 +403,9 @@ export class Computer {
     if ("done" in s) {
       this.event({ type: "done", text: s.done });
       this.finish("done", s.done);
+    } else if ("stuck" in s) {
+      this.event({ type: "stuck", text: s.stuck });
+      this.finish("stuck", s.stuck);
     } else if ("ask" in s) {
       this.event({ type: "ask", text: s.ask });
       this.finish("asked", s.ask);

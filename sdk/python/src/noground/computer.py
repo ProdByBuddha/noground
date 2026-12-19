@@ -24,7 +24,8 @@ OnConfirm = Callable[[str], Union[bool, Awaitable[bool]]]
 @dataclass
 class Result:
     """How a task ended. `status` is done, asked (the model has a question; answer with `steer`), confirm (an action
-    waits for approval), stopped, timeout or error."""
+    waits for approval), stuck (the same actions changed nothing three times, or every action was refused),
+    stopped, timeout or error."""
 
     status: str
     text: str = ""
@@ -307,6 +308,9 @@ class Computer:
         if "done" in s:
             self._event({"type": "done", "text": s["done"]})
             self._finish("done", s["done"])
+        elif "stuck" in s:
+            self._event({"type": "stuck", "text": s["stuck"]})
+            self._finish("stuck", s["stuck"])
         elif "ask" in s:
             self._event({"type": "ask", "text": s["ask"]})
             self._finish("asked", s["ask"])

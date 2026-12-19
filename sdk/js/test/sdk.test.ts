@@ -459,6 +459,23 @@ describe("helpers", () => {
   });
 });
 
+describe("endings", () => {
+  test("a stuck ending is its own status, never done", async () => {
+    const m = new OpenAI("x", { apiKey: "k", baseUrl: "http://127.0.0.1:9", fetch: (async () => new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })) as typeof fetch });
+    const dir = await mkdtemp(join(tmpdir(), "ng-"));
+    const pc = new Computer(new Local(":0"), m, { agent: FAKE, remotePath: join(dir, "a") });
+    await pc.start();
+    try {
+      const r = await pc.run("loop", { timeout: 10 });
+      assert.equal(r.status, "stuck");
+      assert.equal(r.ok, false);
+      assert.match(r.text, /^the same actions/);
+    } finally {
+      await pc.close();
+    }
+  });
+});
+
 describe("stops", () => {
   test("a stop is never lost and never hits a later reply: before, during or after a reply", async () => {
     const { Conversation } = await import("../src/computer.js");

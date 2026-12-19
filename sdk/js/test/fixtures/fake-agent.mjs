@@ -74,6 +74,8 @@ async function task(text) {
     };
     await done;
     show({ done: JSON.stringify(ends) });
+  } else if (text === "loop") {
+    show({ stuck: "the same actions changed nothing three times" });
   } else if (text === "ask") {
     show({ ask: "Which one?" });
     pending = (v) => v.op === "steer" && show({ done: "steered: " + v.text });

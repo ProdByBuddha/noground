@@ -47,6 +47,8 @@ FAKE_AGENT = textwrap.dedent(r'''
                 out({"ev": "interrupt", "s": 1})
                 text, normal, usage = reply(1)
                 out({"ev": "show", "v": {"done": f"normal={normal}"}})
+            elif v["text"] == "loop":
+                out({"ev": "show", "v": {"stuck": "the same actions changed nothing three times"}})
             elif v["text"] == "ask":
                 out({"ev": "show", "v": {"ask": "Which file?"}})
             elif v["text"] == "confirm":
@@ -160,6 +162,8 @@ async def test_questions_confirmations_and_steering(agent, tmp_path):
         await pc.steer("the red one")
         r = await pc.resume(timeout=10)
         assert (r.status, r.text) == ("done", "steered: the red one")
+        r = await pc.run("loop", timeout=10)
+        assert (r.status, r.ok) == ("stuck", False) and r.text.startswith("the same actions")
         r = await pc.run("confirm", timeout=10)
         assert (r.status, r.text) == ("confirm", "delete it")
         await pc.approve(7, False)
