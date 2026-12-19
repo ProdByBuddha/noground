@@ -276,3 +276,25 @@ We played recorded webcam videos of people making hand gestures (the IPN Hand te
 **How the settings were chosen.** The watcher's settings came from the movement in 48 other clips, which are not in the test set. Picture layouts and task texts were tried on two other people's clips, partly offline by asking Claude about single pictures, which costs about a tenth of a live run. The test clips were used only for the runs in the table.
 
 **Limits.** One dataset and one kind of framing: a laptop webcam, one person, upper body. Four people and one run per version, so a difference of a few gestures may be noise. The task text names this dataset's ten gestures; other gestures need their own descriptions. A look costs about 720 new tokens and 18,600 cached ones; the screen picture above the camera is half of the new tokens even when the screen has not changed.
+
+## Freefall 0.3.0 (December 19, 2026)
+
+Freefall 0.3.0 came out on December 17 with faster action checks and fewer pictures on a busy screen, so we ran the same benchmark again: Freefall at commit 67d3757 (0.3.0 plus seven later commits) against noground as of today. The model, low effort, screen, pages, words and token counting are the same as before. Seeds 11 to 13, three runs per task for each agent, run in turn. Costs are at OpenAI's API prices for GPT-6.1 Terra (`bench/freefall/cost.py`).
+
+| | Freefall before | Freefall 0.3.0 | noground before | noground now |
+|---|---|---|---|---|
+| jumping target: hits in 30 s | 8, 10, 8 | 9, 9, 9 | 23, 19, 24 | 25, 27, 26 |
+| jumping target: cost per hit | 0.45¢ | 0.54¢ | 0.14¢ | 0.12¢ |
+| 40 targets: seconds to finish | 28.4 | 31.1 | 9.5 | 6.6 |
+| 40 targets: cost | 3.9¢ | 4.1¢ | 0.5¢ | 0.64¢ |
+| form: answers right | 7, 7, 7 | 7, 7, 7 | 6, 7, 7 | 7, 7, 7 |
+| form: seconds | 17.6 | 10.3 | 6.5 | 6.7 |
+| form: cost | 1.7¢ | 1.7¢ | 0.6¢ | 0.49¢ |
+| wait: seconds to click | 4.2 | 4.05 | 1.6 | 1.05 |
+| wait: cost | 2.5¢ | 2.6¢ | 0.7¢ | 0.51¢ |
+
+Seconds are medians. Every run of both agents hit all 40 targets with no wrong or early clicks.
+
+0.3.0 fills in the form faster than before, and otherwise performs about as it did. noground now costs about 4.5 times less per jumping hit, 6 times less on the 40 targets, 3.5 times less on the form and 5 times less on the wait. Over a whole 30-second jumping run it still reads more tokens than Freefall (342,000 against 228,000), because it looks about three times as often. Almost all of them come from cache.
+
+To run 0.3.0 on Linux we still needed the drive patch: its new `--yes` flag answers the consent question, but the client still refuses drive mode without the patch. The patch no longer applies as a file, so the same two edits were made by hand. `run.py` now passes `--yes`.

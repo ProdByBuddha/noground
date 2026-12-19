@@ -34,7 +34,7 @@ if agent=='freefall':
     brain=go([str(B/'venv/bin/freefall'),'serve','--port',str(port),'--provider',f'chatgpt:{MODEL}','--decider','local','--runs-dir',str(run/'ff')],'brain',env=env,cwd=B/'home')
 time.sleep(5)  # the page, and Freefall's brain, are up before the clock starts
 t0=time.time()
-if agent=='freefall': a=go([str(B/'freefall/clients/target/release/freefall-linux'),'--brain',f'ws://127.0.0.1:{port}/v1/session','--mode','drive','--seconds',str(limit),'--text',TASK],'agent',env=env,cwd=B/'home')
+if agent=='freefall': a=go([str(B/'freefall/clients/target/release/freefall-linux'),'--brain',f'ws://127.0.0.1:{port}/v1/session','--mode','drive','--yes','--seconds',str(limit),'--text',TASK],'agent',env=env,cwd=B/'home')
 else: a=go([str(NG/'target/release/noground'),'run',TASK,'--apps','Google-chrome','--log',str(run/'log.jsonl')]+(extra or ['--backend','codex','--model',MODEL]),'agent',env=env,cwd=B/'home')
 while time.time()-t0<limit and not done.is_set() and a.poll() is None: time.sleep(.05)
 end=time.time(); early=a.poll()
