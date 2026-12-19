@@ -17,7 +17,7 @@ M = [
  ('queue survives a cancel', 'self.queue.clear();\n        self.parser', 'self.parser'),
  ('looks while acting', 'if !self.ended || self.exec.is_some() ||', 'if !self.ended ||'),
  ('sends to a draining session', 'if self.slots[a].st != St::Ready { return }', 'if !matches!(self.slots[a].st, St::Ready | St::Drain) { return }'),
- ('acts before the sentence is finished', '&& self.exec.is_none() && !self.held {', '&& self.exec.is_none() {'),
+ ('acts before the sentence is finished', '&& self.exec.is_none() && !self.held && !self.wary {', '&& self.exec.is_none() && !self.wary {'),
  ('any yes approves', ('Yes(id) => if self.mode == Mode::Confirm(id) {', 'if a.id == id && a.epoch == self.epoch { *p'), ('Yes(_) => if matches!(self.mode, Mode::Confirm(_)) {', 'if true { *p')),
  ('late reflex accepted', 'self.armed == Some(epoch) && epoch == self.epoch &&', ''),
  ('drained session never recovers', 'St::Drain => self.slots[i].st = St::Ready,', 'St::Drain => {}'),
