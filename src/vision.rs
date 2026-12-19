@@ -25,6 +25,27 @@ impl Frame {
     #[inline] pub fn at(&self, x: usize, y: usize) -> [u8; 3] { let i = (y * self.w + x) * 4; [self.px[i], self.px[i + 1], self.px[i + 2]] }
 }
 
+/// Where a password field is, from screen points (x, y, width, height, from the top left of the main display) to
+/// pixels of a `w` by `h` frame with `scale` pixels per point. Grown by `pad` points on every side, because the field
+/// may have moved a little since it was measured, and cut to the frame. None when no part of it is on the frame, or
+/// when the numbers make no sense.
+pub fn points_to_pixels(r: [f64; 4], scale: f64, pad: f64, w: usize, h: usize) -> Option<Rect> {
+    if !r.iter().chain([&scale, &pad]).all(|v| v.is_finite()) || scale <= 0.0 || r[2] <= 0.0 || r[3] <= 0.0 { return None }
+    let x0 = ((r[0] - pad) * scale).floor().max(0.0); let y0 = ((r[1] - pad) * scale).floor().max(0.0);
+    let x1 = ((r[0] + r[2] + pad) * scale).ceil().min(w as f64); let y1 = ((r[1] + r[3] + pad) * scale).ceil().min(h as f64);
+    (x1 > x0 && y1 > y0).then(|| Rect { x: x0 as usize, y: y0 as usize, w: (x1 - x0) as usize, h: (y1 - y0) as usize })
+}
+
+/// Fills rectangles of a frame's pixels (4 bytes each, `w` wide) with black.
+pub fn black_out(px: &mut [u8], w: usize, rects: &[Rect]) {
+    let h = if w == 0 { 0 } else { px.len() / 4 / w };
+    for r in rects {
+        let (x1, y1) = ((r.x + r.w).min(w), (r.y + r.h).min(h));
+        if r.x >= x1 { continue }
+        for y in r.y..y1 { for c in px[(y * w + r.x) * 4..(y * w + x1) * 4].chunks_exact_mut(4) { c.copy_from_slice(&[0, 0, 0, 255]) } }
+    }
+}
+
 pub const GRID_W: usize = 768;
 const OVER_H: usize = 560;
 const CROP_H: usize = 288;

@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{ffi::{c_char, CStr, CString}, sync::{Arc, OnceLock}};
 
 extern "C" {
-    fn ng_start(record: *const c_char, steer: bool, frame: extern "C" fn(*const u8, i32, i32, i32), user: extern "C" fn(i32), text: extern "C" fn(*const c_char));
+    fn ng_start(record: *const c_char, steer: bool, frame: extern "C" fn(*const u8, i32, i32, i32, *const f64, i32, i32), user: extern "C" fn(i32), text: extern "C" fn(*const c_char));
     fn ng_loop();
     fn ng_quit();
     fn ng_scale() -> f64;
@@ -31,12 +31,30 @@ extern "C" fn pcm(p: *const u8, n: i32) {
 static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
 fn c(s: &str) -> CString { CString::new(s.replace('\0', "")).unwrap() }
 
-extern "C" fn frame(p: *const u8, w: i32, h: i32, stride: i32) {
+/// Points added around each password field before it is blacked out, in case it moved since it was measured.
+const SECRET_PAD: f64 = 4.0;
+/// A screen frame from the host. `secret` holds `n` password fields as x, y, width and height in screen points.
+/// `hold` is set when a password field has focus but could not be measured, or the app did not answer in time.
+extern "C" fn frame(p: *const u8, w: i32, h: i32, stride: i32, secret: *const f64, n: i32, hold: i32) {
+    let Some(hub) = HUB.get() else { return };
     let (w, h, stride) = (w as usize, h as usize, stride as usize);
+    // SAFETY: the host passes `n` rectangles of four numbers that stay valid for this call.
+    let pts = if n > 0 && !secret.is_null() { unsafe { std::slice::from_raw_parts(secret, n as usize * 4) } } else { &[] };
+    // Numbers that make no sense are treated like a field that could not be measured.
+    if hold != 0 || pts.iter().any(|v| !v.is_finite()) {
+        let password = hold != 2;
+        if hub.hold_screen(password) {
+            let say = if password { "Paused: a password field is on screen" } else { "Paused: the app in front is not answering, so password fields cannot be checked" };
+            unsafe { ng_show(c(&serde_json::json!({ "caption": say }).to_string()).as_ptr()) }
+        }
+        return
+    }
+    let scale = unsafe { ng_scale() };
+    let rects: Vec<_> = pts.chunks_exact(4).filter_map(|r| crate::vision::points_to_pixels([r[0], r[1], r[2], r[3]], scale, SECRET_PAD, w, h)).collect();
     // SAFETY: the host keeps the buffer locked for the length of this call and it holds `h` rows of `stride` bytes.
     let src = unsafe { std::slice::from_raw_parts(p, stride * h) };
     let px = if stride == w * 4 { src.to_vec() } else { src.chunks_exact(stride).flat_map(|r| &r[..w * 4]).copied().collect() };
-    if let Some(hub) = HUB.get() { hub.on_frame(w, h, px) }
+    hub.on_screen(w, h, px, &rects)
 }
 extern "C" fn camera(p: *const u8, w: i32, h: i32, stride: i32) {
     let (w, h, stride) = (w as usize, h as usize, stride as usize);

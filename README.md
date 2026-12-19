@@ -104,6 +104,8 @@ A checker runs the real scheduler through every order of events up to seven step
 
 That does not cover everything:
 - The pause before risky buttons depends on their words. On a Mac, noground asks the app for the button's name and, if there is none, reads it off the screen. A button with only an icon has no words. Use `--strict` to be asked about those too.
+- On a Mac, password fields are blacked out of every picture before the model or anything else in noground sees it. noground checks the field with keyboard focus for each frame. If that field is a password field it cannot measure, or the app does not answer in time, noground holds the frame back and says "Paused: a password field is on screen" until focus moves away. Other password fields in the front window are found by a quick background scan, so a large page or a field that just moved can slip through for a moment. A password shown as plain text stays hidden only while its field keeps focus. Fields that an app does not report as password fields, such as ones drawn by a game or a remote desktop, are not hidden. Only the front app's focused window is scanned, and the `--record` demo video is not masked (it stays on your Mac).
+- On Linux, password fields are not hidden. X11 gives noground no way to find them, so do not show it a screen with a password on it.
 - **Versions before 0.3.0 could press Send or Delete without asking** when the app was too busy to name the button. Please update.
 - The first run of a new build needs a minute or so before planning ahead works, while macOS prepares its text reader.
 - On Linux there are no button labels or planning ahead yet, so only the app list and the model's own judgement protect you.

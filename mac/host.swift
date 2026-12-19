@@ -8,6 +8,9 @@ import ApplicationServices
 import Vision
 
 typealias FrameFn = @convention(c) (UnsafePointer<UInt8>, Int32, Int32, Int32) -> Void
+/// A screen frame, the password fields on it (x, y, width, height in screen points, four numbers each), how many, and
+/// whether to hold it back: 1 when a password field has focus but cannot be measured, 2 when the app did not answer.
+public typealias ScreenFn = @convention(c) (UnsafePointer<UInt8>, Int32, Int32, Int32, UnsafePointer<Double>?, Int32, Int32) -> Void
 typealias UserFn = @convention(c) (Int32) -> Void
 typealias TextFn = @convention(c) (UnsafePointer<CChar>) -> Void
 
@@ -28,7 +31,7 @@ func askPermissions() {
 }
 final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputDelegate {
     static let me = Host()
-    var onFrame: FrameFn!, onUser: UserFn!, onText: TextFn!
+    var onFrame: ScreenFn!, onUser: UserFn!, onText: TextFn!
     var scale = 2.0, size = CGSize.zero
     var stream: SCStream?, recorder: SCStream?, recording: SCRecordingOutput?
     let source = CGEventSource(stateID: .privateState)
@@ -74,11 +77,15 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputD
               let raw = a.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete, let p = b.imageBuffer else { return }
         CVPixelBufferLockBaseAddress(p, .readOnly); defer { CVPixelBufferUnlockBaseAddress(p, .readOnly) }
         guard let m = CVPixelBufferGetBaseAddress(p) else { return }
-        onFrame(m.assumingMemoryBound(to: UInt8.self), Int32(CVPixelBufferGetWidth(p)), Int32(CVPixelBufferGetHeight(p)), Int32(CVPixelBufferGetBytesPerRow(p)))
+        // Asked after the frame was taken, so a password field that had focus when it was taken is found.
+        let (fields, hold) = Secrets.me.check()
+        let nums = fields.flatMap { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) }
+        nums.withUnsafeBufferPointer { b in onFrame(m.assumingMemoryBound(to: UInt8.self), Int32(CVPixelBufferGetWidth(p)), Int32(CVPixelBufferGetHeight(p)), Int32(CVPixelBufferGetBytesPerRow(p)), b.baseAddress, Int32(fields.count), hold) }
     }
     func stream(_ s: SCStream, didStopWithError e: Error) { fputs("capture stopped: \(e)\n", stderr); onUser(1) }
     func recordingOutputDidFinishRecording(_ r: SCRecordingOutput) { recordDone?() }
     func quit() {
+        Secrets.me.restore()
         let end = { DispatchQueue.main.async { NSApp.stop(nil); NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)!, atStart: true) } }
         guard let r = recorder else { return end() }
         recordDone = end
@@ -374,8 +381,143 @@ let mic = AVAudioEngine()
     }
 }
 
+// ---- Password fields ----
+// Finds the password fields on screen, so Rust can black them out of each frame before anything else sees it.
+// The focused field is checked for every frame (an answer is reused for at most 30 ms) and fails closed: when it is a
+// password field that cannot be measured, or its app does not answer in time, the frame is held back. Other password
+// fields in the front window are found by a scan in the background, at most twice a second and within a fixed budget.
+// The idea comes from Freefall's SecureFieldMask (MIT, github.com/walidboulanouar/freefall). This is a smaller version
+// written for noground.
+final class Secrets {
+    static let me = Secrets()
+    let wait: Float = 0.1 // seconds an app has to answer one question
+    let secure = kAXSecureTextFieldSubrole as String
+    // Used only on the frame queue.
+    var checkedAt = -1.0, answer: (fields: [CGRect], hold: Int32, pid: pid_t) = ([], 0, 0)
+    // Fields seen as password fields lately. A page that reveals a password often keeps the same field and only changes
+    // its kind, so a field stays hidden while it keeps focus.
+    var known: [AXUIElement] = []
+    // Shared with the scan, under `lock`.
+    let lock = NSLock(); var found: [CGRect] = [], foundPid: pid_t = 0, foundAt = -10.0, scanning = false
+    var asked = Set<pid_t>(), turnedOn: [pid_t] = []
+    let scanQ = DispatchQueue(label: "ng.secrets", qos: .utility)
+    var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    /// For the next frame: the password fields to black out, in screen points, and whether to hold it back.
+    func check() -> (fields: [CGRect], hold: Int32) {
+        if now - checkedAt >= 0.03 { answer = focused(); checkedAt = now }
+        let pid = answer.pid
+        lock.lock()
+        let others = foundPid == pid && now - foundAt < 1.5 ? found : []
+        let due = pid > 0 && pid != getpid() && !scanning && (foundPid != pid || now - foundAt >= 0.5)
+        if due { scanning = true }
+        lock.unlock()
+        if due { scanQ.async { self.scan(pid) } }
+        return (answer.fields + others, answer.hold)
+    }
+
+    /// Reads an attribute. `ok` is false when the app failed to answer, which is not the same as having no value.
+    func ask(_ e: AXUIElement, _ k: String) -> (ok: Bool, v: CFTypeRef?) {
+        var v: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(e, k as CFString, &v) {
+        case .success: return (true, v)
+        case .noValue, .attributeUnsupported, .invalidUIElement: return (true, nil)
+        default: return (false, nil)
+        }
+    }
+    func isSecure(_ e: AXUIElement) -> Bool? {
+        let s = ask(e, kAXSubroleAttribute); guard s.ok else { return nil }
+        if s.v as? String == secure || known.contains(where: { CFEqual($0, e) }) { return true }
+        let r = ask(e, kAXRoleAttribute); guard r.ok else { return nil }
+        return r.v as? String == secure
+    }
+    /// Where an element is on screen, in points from the top left of the main display. Nil if that cannot be read.
+    func place(_ e: AXUIElement) -> CGRect? {
+        var o = CGPoint.zero, z = CGSize.zero
+        guard let p = ask(e, kAXPositionAttribute).v, CFGetTypeID(p) == AXValueGetTypeID(), AXValueGetValue(p as! AXValue, .cgPoint, &o),
+              let q = ask(e, kAXSizeAttribute).v, CFGetTypeID(q) == AXValueGetTypeID(), AXValueGetValue(q as! AXValue, .cgSize, &z) else { return nil }
+        let r = CGRect(origin: o, size: z)
+        return [r.minX, r.minY, r.width, r.height].allSatisfy(\.isFinite) && r.width > 0 && r.height > 0 ? r : nil
+    }
+
+    /// The focused element of the app that has focus, anywhere on screen.
+    func focused() -> (fields: [CGRect], hold: Int32, pid: pid_t) {
+        let a = ask(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute)
+        guard a.ok else { return ([], 2, answer.pid) }
+        guard let app = element(a.v) else { return ([], 0, 0) } // nothing has focus
+        var pid: pid_t = 0; AXUIElementGetPid(app, &pid)
+        if pid == getpid() { return ([], 0, pid) } // our own typing box
+        expose(pid)
+        AXUIElementSetMessagingTimeout(app, wait)
+        let f = ask(app, kAXFocusedUIElementAttribute)
+        guard f.ok else { return ([], 2, pid) }
+        guard var e = element(f.v) else { return ([], 0, pid) }
+        // A browser may say the whole page has focus. Then ask the page, and any page inside it.
+        for _ in 0..<4 {
+            AXUIElementSetMessagingTimeout(e, wait)
+            let r = ask(e, kAXRoleAttribute); guard r.ok else { return ([], 2, pid) }
+            guard r.v as? String == "AXWebArea" else { break }
+            let g = ask(e, kAXFocusedUIElementAttribute); guard g.ok else { return ([], 2, pid) }
+            guard let inner = element(g.v), !CFEqual(inner, e) else { return ([], 0, pid) }
+            e = inner
+        }
+        guard let s = isSecure(e) else { return ([], 2, pid) }
+        guard s else { return ([], 0, pid) }
+        if !known.contains(where: { CFEqual($0, e) }) { known = Array((known + [e]).suffix(8)) }
+        guard let r = place(e) else { return ([], 1, pid) }
+        return ([r], 0, pid)
+    }
+
+    /// Looks for password fields in the app's focused window, within 1500 elements and a quarter of a second.
+    func scan(_ pid: pid_t) {
+        var out: [CGRect] = []
+        defer { lock.lock(); found = out; foundPid = pid; foundAt = now; scanning = false; lock.unlock() }
+        let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, wait)
+        guard let win = element(ask(app, kAXFocusedWindowAttribute).v) else { return }
+        let end = now + 0.25; var stack = [win], seen = 0
+        while let e = stack.popLast(), seen < 1500, now < end {
+            seen += 1; AXUIElementSetMessagingTimeout(e, wait)
+            var vals: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(e, [kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute] as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &vals) == .success,
+                  let v = vals as? [Any], v.count == 3 else { continue }
+            if v[0] as? String == secure || v[1] as? String == secure { if let r = place(e) { out.append(r) }; continue }
+            // Web pages can be asked for their text fields directly, which is much faster than walking them.
+            if v[0] as? String == "AXWebArea", let fields = textFields(e) {
+                for f in fields where now < end { AXUIElementSetMessagingTimeout(f, wait); if ask(f, kAXSubroleAttribute).v as? String == secure, let r = place(f) { out.append(r) } }
+                continue
+            }
+            if let kids = v[2] as? [AXUIElement] { stack += kids }
+        }
+    }
+    func textFields(_ page: AXUIElement) -> [AXUIElement]? {
+        let q: [String: Any] = ["AXSearchKey": "AXTextFieldSearchKey", "AXResultsLimit": 200, "AXDirection": "AXDirectionNext", "AXVisibleOnly": false, "AXImmediateDescendantsOnly": false]
+        var v: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(page, "AXUIElementsForSearchPredicate" as CFString, q as CFDictionary, &v) == .success else { return nil }
+        return v as? [AXUIElement]
+    }
+
+    /// Chromium browsers and Electron apps describe their pages to Accessibility only when asked. Asks once per process,
+    /// and remembers which ones it changed so `restore` can set them back. (AXEnhancedUserInterface is left alone: it
+    /// also changes how some apps move and animate their windows.)
+    func expose(_ pid: pid_t) {
+        lock.lock(); let fresh = asked.insert(pid).inserted; lock.unlock()
+        guard fresh, let a = NSRunningApplication(processIdentifier: pid) else { return }
+        let chromium = ["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary", "org.chromium.Chromium", "com.microsoft.edgemac", "com.brave.Browser", "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera"]
+        let electron = a.bundleURL.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path) } ?? false
+        guard electron || chromium.contains(a.bundleIdentifier ?? "") else { return }
+        let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, wait)
+        if ask(app, "AXManualAccessibility").v as? Bool == true { return }
+        if AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success { lock.lock(); turnedOn.append(pid); lock.unlock() }
+        else { lock.lock(); asked.remove(pid); lock.unlock() } // ask again next time
+    }
+    func restore() {
+        lock.lock(); let l = turnedOn; turnedOn = []; lock.unlock()
+        for pid in l { let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, wait); AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanFalse) }
+    }
+}
+
 // ---- Functions Rust calls ----
-@_cdecl("ng_start") public func ng_start(_ rec: UnsafePointer<CChar>, _ steer: Bool, _ f: @escaping @convention(c) (UnsafePointer<UInt8>, Int32, Int32, Int32) -> Void, _ u: @escaping @convention(c) (Int32) -> Void, _ t: @escaping @convention(c) (UnsafePointer<CChar>) -> Void) {
+@_cdecl("ng_start") public func ng_start(_ rec: UnsafePointer<CChar>, _ steer: Bool, _ f: @escaping ScreenFn, _ u: @escaping @convention(c) (Int32) -> Void, _ t: @escaping @convention(c) (UnsafePointer<CChar>) -> Void) {
     Host.me.onFrame = f; Host.me.onUser = u; Host.me.onText = t; Host.me.recordPath = String(cString: rec)
     NSApplication.shared.setActivationPolicy(.accessory)
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.08)

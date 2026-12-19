@@ -24,9 +24,9 @@ pub enum In { Ev(Event), Frame, Backend(usize, u64, Out), Found(u32, Result<Opti
 
 /// The way in for everything that happens outside: new frames, the user, the models.
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-pub struct Hub { pub ears_ready: AtomicBool, pub asking: AtomicU32, pub deaf_until: AtomicU64, pub said_stop: AtomicBool, camera: Mutex<std::collections::VecDeque<Frame>>, pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64 }
+pub struct Hub { pub ears_ready: AtomicBool, pub asking: AtomicU32, pub deaf_until: AtomicU64, pub said_stop: AtomicBool, camera: Mutex<std::collections::VecDeque<Frame>>, pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64, paused: AtomicU64, told: AtomicU64 }
 impl Hub {
-    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { ears_ready: Default::default(), asking: Default::default(), deaf_until: Default::default(), said_stop: Default::default(), camera: Default::default(), tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default() }), rx) }
+    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { ears_ready: Default::default(), asking: Default::default(), deaf_until: Default::default(), said_stop: Default::default(), camera: Default::default(), tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default(), paused: Default::default(), told: Default::default() }), rx) }
     pub fn now(&self) -> u64 { self.t0.elapsed().as_millis() as u64 }
     pub fn on_frame(&self, w: usize, h: usize, px: Vec<u8>) {
         let f = Frame { w, h, t: self.now(), px: Arc::new(px) };
@@ -34,6 +34,25 @@ impl Hub {
         let mut s = self.frame.lock().unwrap(); s.0 = Some(f); s.1 += 1; drop(s);
         self.wake.notify_all();
         let _ = self.tx.send(In::Frame);
+    }
+    /// A screen frame with password fields on it, at `secret` in pixels. They are filled black here, before the frame
+    /// is kept, so no picture, motion strip or text reading made from it can show them.
+    pub fn on_screen(&self, w: usize, h: usize, mut px: Vec<u8>, secret: &[Rect]) {
+        self.paused.store(0, SeqCst); self.told.store(0, SeqCst);
+        black_out(&mut px, w, secret);
+        self.on_frame(w, h, px)
+    }
+    /// A screen frame that cannot be shown safely, because a password field may be on it and could not be measured.
+    /// Nothing is kept, so the model goes on seeing the last safe frame. True when the user should be told: at once
+    /// when a password field is known to have focus, after half a second when the app is only slow to answer (a
+    /// moment's delay is common and not worth a caption), and again every three seconds while the pause lasts.
+    pub fn hold_screen(&self, password: bool) -> bool {
+        let now = self.now() + 1;
+        let since = match self.paused.compare_exchange(0, now, SeqCst, SeqCst) { Ok(_) => now, Err(t) => t };
+        let told = self.told.load(SeqCst);
+        let tell = (password || now >= since + 500) && (told == 0 || now >= told + 3000);
+        if tell { self.told.store(now, SeqCst) }
+        tell
     }
     /// A new picture from the camera. Keeps the last two and a half seconds of them, at up to 15 a second.
     pub fn on_camera(&self, w: usize, h: usize, px: Vec<u8>) {
