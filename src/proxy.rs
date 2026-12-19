@@ -78,7 +78,13 @@ pub fn preface(turns: &[Turn]) -> String {
     s
 }
 
-struct Conv { key: u64, s: Box<dyn Session>, rx: Receiver<Out>, used: Instant }
+/// A warm conversation. `asked` names the history up to the message it last answered, and `said` is its whole answer.
+struct Conv { asked: u64, said: String, s: Box<dyn Session>, rx: Receiver<Out>, used: Instant }
+
+/// Whether the answer a client sends back is the one the conversation gave. A reply that was stopped comes back cut short,
+/// at wherever the client stopped reading, and an empty one may come back as a placeholder (Anthropic's API refuses
+/// empty assistant messages, so the SDK writes "(stopped)").
+pub fn same_answer(recorded: &str, sent: &str) -> bool { recorded == sent || recorded.starts_with(sent) || sent == "(stopped)" && !recorded.starts_with("(stopped)") }
 
 #[derive(Default)]
 pub struct Pool { convs: Mutex<Vec<Conv>>, pub opened: std::sync::atomic::AtomicU64 }
@@ -90,15 +96,21 @@ impl Pool {
     /// Answers one chat. `out` gets the reply as it streams; it returns false once nobody is reading, and the reply is then stopped.
     pub fn answer(&self, c: &Chat, open: &dyn Fn(&Kind, &str, backend::Sink) -> Result<Box<dyn Session>, String>, out: &mut dyn FnMut(Piece) -> bool) {
         let n = c.turns.len();
-        let before = fingerprint(&c.model, &c.effort, &c.system, &c.turns[..n - 1]);
-        let found = { let mut g = self.convs.lock().unwrap(); g.retain(|x| x.used.elapsed() < Duration::from_secs(900)); g.iter().position(|x| x.key == before).map(|i| g.swap_remove(i)) };
+        // The chat so far must be: what this conversation was asked, then its answer (perhaps cut short), then one new message.
+        let found = (n >= 3 && c.turns[n - 2].role == Role::Assistant).then(|| {
+            let asked = fingerprint(&c.model, &c.effort, &c.system, &c.turns[..n - 2]);
+            let sent = &c.turns[n - 2].text;
+            let mut g = self.convs.lock().unwrap();
+            g.retain(|x| x.used.elapsed() < Duration::from_secs(900));
+            g.iter().position(|x| x.asked == asked && same_answer(&x.said, sent)).map(|i| g.swap_remove(i))
+        }).flatten();
         let (mut conv, fresh) = match found {
             Some(x) => (x, false),
             None => {
                 let (tx, rx) = channel();
                 let tx = Mutex::new(tx);
                 match open(&kind(&c.model, &c.effort), &c.system, Box::new(move |o| { let _ = tx.lock().unwrap().send(o); })) {
-                    Ok(s) => { self.opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst); (Conv { key: 0, s, rx, used: Instant::now() }, true) }
+                    Ok(s) => { self.opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst); (Conv { asked: 0, said: String::new(), s, rx, used: Instant::now() }, true) }
                     Err(e) => { out(Piece::Failed(e)); return }
                 }
             }
@@ -112,8 +124,7 @@ impl Pool {
                 Ok(Out::Delta(t)) => { said += &t; if reading && !out(Piece::Text(t)) { reading = false; conv.s.interrupt() } }
                 Ok(Out::End { normal, usage }) => {
                     if reading { out(Piece::End { normal, usage }); }
-                    let mut turns = c.turns.clone(); turns.push(Turn { role: Role::Assistant, text: said, image: None });
-                    conv.key = fingerprint(&c.model, &c.effort, &c.system, &turns); conv.used = Instant::now();
+                    conv.asked = fingerprint(&c.model, &c.effort, &c.system, &c.turns); conv.said = said; conv.used = Instant::now();
                     let mut g = self.convs.lock().unwrap(); g.push(conv); if g.len() > 16 { g.sort_by_key(|x| std::cmp::Reverse(x.used)); g.truncate(16) }
                     return
                 }

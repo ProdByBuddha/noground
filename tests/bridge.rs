@@ -157,6 +157,25 @@ fn proxy_stops_the_model_when_nobody_reads() {
 }
 
 #[test]
+fn proxy_keeps_the_conversation_when_a_reply_comes_back_cut_short() {
+    let (pool, o) = (Pool::default(), Opener::new());
+    let (r1, _) = ask(&pool, &o, &chat("S", &[user("one")]));
+    assert_eq!(r1, "1:1:one");
+    // The client stopped reading after "1:1", so that is all it can send back.
+    let (r2, _) = ask(&pool, &o, &chat("S", &[user("one"), said("1:1"), user("two")]));
+    assert_eq!(r2, "1:2:two");
+    // An answer cut off before it said anything comes back empty, or as Anthropic's placeholder.
+    let (r3, _) = ask(&pool, &o, &chat("S", &[user("one"), said("1:1"), user("two"), said(""), user("three")]));
+    assert_eq!(r3, "1:3:three");
+    let (r4, _) = ask(&pool, &o, &chat("S", &[user("one"), said("1:1"), user("two"), said(""), user("three"), said("(stopped)"), user("four")]));
+    assert_eq!(r4, "1:4:four");
+    // Something it never said is another history.
+    let (r5, _) = ask(&pool, &o, &chat("S", &[user("one"), said("1:1"), user("two"), said(""), user("three"), said("(stopped)"), user("four"), said("1:9"), user("five")]));
+    assert!(r5.starts_with("2:1:"), "{r5}");
+    assert!(proxy::same_answer("abc", "ab") && proxy::same_answer("abc", "") && proxy::same_answer("abc", "(stopped)") && !proxy::same_answer("abc", "abd"));
+}
+
+#[test]
 fn proxy_wire_formats_are_valid() {
     let u = Usage { input: 10, cached: 90, output: 4 };
     for p in [Piece::Text("12".into()), Piece::End { normal: true, usage: u.clone() }, Piece::Failed("x".into())] {
