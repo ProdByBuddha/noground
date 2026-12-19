@@ -19,6 +19,7 @@ pub const RULE_MAX: Ms = 60000;  // rules stop if the model has not looked for t
 pub const RULE_GAP: Ms = 2500;   // while rules are handling the screen, news is worth a look no more often than this
 pub const RULES: usize = 8;
 pub const SILENT_MAX: Ms = 20000; // a session that says nothing for this long is dead
+pub const REFUSED_MAX: u8 = 3;    // this many turns in a row where every action was refused ends the task
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Mode { Idle, Run, Takeover, Confirm(u32), Ask, Stop }
@@ -65,6 +66,8 @@ pub enum Effect {
     Arm { epoch: u32, action: Action }, Disarm, Rule(Act), DropRules, Look(crate::grammar::P), WatchUntil(crate::grammar::P, u16),
     Epoch(u32),                                // published to the actuator; anything older is void
     Halt(bool), Ask(String), Finished(String),
+    /// The task ended without success: the model was going round in circles. Never shown as done.
+    Stuck(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,6 +92,12 @@ pub struct State {
     pub held: bool, pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub rules: Vec<Rule>, pub memory: Memory,
     drafted: Option<(String, bool)>, parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, news: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
     next: Next, gap: Ms, got: u32, ran: u32, pending: Vec<String>, fresh_slot: bool, frame: u32, rules_from: u32, startled: Option<Ms>, doubted: u8,
+    // Stuck loops. `wrote`: this turn's lines so far. `prev`: the last turn's lines, if that turn can count as a repeat.
+    // `same`: how many turns in a row repeated the one before. `calm`: looks since the screen last changed (up to 3).
+    // `wary`: the model was warned and nothing has changed since, so its lines wait until we know whether they repeat again.
+    // `judged`: this turn's lines were already compared. `refused`: turns in a row where every action was refused.
+    // `allowed`: one of the model's actions from this turn got through.
+    wrote: Vec<Action>, prev: Vec<Action>, same: u8, calm: u8, wary: bool, judged: bool, refused: u8, allowed: bool,
 }
 
 impl State {
@@ -96,7 +105,8 @@ impl State {
         let s = Slot { st: St::Cold, epoch: 0, used: 0, since: 0 };
         State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, rules: vec![], memory: Memory::default(),
             held: false, drafted: None, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, news: false, changed_at: 0, acted_at: 0, sent_at: 0,
-            next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0, rules_from: 0, startled: None, doubted: 0 }
+            next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0, rules_from: 0, startled: None, doubted: 0,
+            wrote: vec![], prev: vec![], same: 0, calm: 0, wary: false, judged: false, refused: 0, allowed: false }
     }
 
     pub fn step(&mut self, ev: Event, now: Ms) -> Vec<Effect> {
@@ -113,6 +123,8 @@ impl State {
         for i in 0..2 { if self.slots[i].st == St::Busy { self.slots[i].st = St::Drain; self.slots[i].since = now; out.push(Effect::Interrupt(i)) } }
         self.queue.clear();
         self.parser.reset();
+        // Whatever interrupted the turn changed the situation, so earlier repeats no longer count.
+        (self.wrote, self.prev, self.same, self.wary, self.judged) = (vec![], vec![], 0, false, true);
         if self.armed.take().is_some() { out.push(Effect::Disarm) }
         if self.drop_rules(out) && why.is_some() { self.pending.push("your rules were switched off; write them again if you still need them".into()) }
         // An injection already handed to the actuator stays in `exec` until it reports back: it may be releasing a button.
@@ -155,11 +167,12 @@ impl State {
                 self.pending = vec![format!("TASK: {t}")];
                 self.fresh_slot = false; // the task line itself is the whole context
                 self.doubted = 0;
+                self.refused = 0;
                 (self.mode, self.next, self.ended, self.got, self.ran) = (Mode::Run, Next::Now, true, 0, 0);
                 out.push(Effect::Halt(false));
             }
             Steer(t) if matches!(self.mode, Mode::Idle | Mode::Stop) => self.on(Task(t), now, out),
-            Steer(t) => if { self.held = false; matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_) | Mode::Takeover) } {
+            Steer(t) => if { self.held = false; self.refused = 0; matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_) | Mode::Takeover) } {
                 self.memory.standing.push(t.clone());
                 self.cancel(Some(format!("USER: {t}")), now, out);
                 self.mode = Mode::Run;
@@ -172,14 +185,14 @@ impl State {
             Resume => if self.mode == Mode::Takeover { self.mode = Mode::Run; self.next = Next::Now },
             Stop => { (self.held, self.drafted) = (false, None); self.cancel(None, now, out); self.mode = Mode::Stop; self.pending.clear(); out.push(Effect::Halt(true)) }
             Yes(id) => if self.mode == Mode::Confirm(id) {
-                if let Some((a, p @ Phase::Confirming)) = &mut self.exec { if a.id == id && a.epoch == self.epoch { *p = Phase::Injecting; out.push(Effect::Inject(a.clone())) } }
+                if let Some((a, p @ Phase::Confirming)) = &mut self.exec { if a.id == id && a.epoch == self.epoch { *p = Phase::Injecting; let a = a.clone(); self.got_through(&a); out.push(Effect::Inject(a)) } }
                 self.mode = Mode::Run;
             },
             No(id) => if self.mode == Mode::Confirm(id) { self.cancel(Some("the user said no to your last action".into()), now, out); self.mode = Mode::Run },
-            Changed => { self.dirty = true; self.changed_at = now }
-            News => { self.news = true; self.dirty = true }
+            Changed => { self.dirty = true; self.changed_at = now; self.stirred() }
+            News => { self.news = true; self.dirty = true; self.stirred() }
             // Rules, a reflex and `free` all mean that large changes are expected.
-            Surprise { late } => if self.mode == Mode::Run && !self.held && !self.free && self.rules.is_empty() && self.armed.is_none() {
+            Surprise { late } => if { self.stirred(); self.mode == Mode::Run && !self.held && !self.free && self.rules.is_empty() && self.armed.is_none() } {
                 let lines = self.exec.is_some() || !self.queue.is_empty();
                 let thinking = self.slots[self.active].st == St::Busy && self.slots[self.active].epoch == self.epoch;
                 if lines { self.cancel(Some(format!("did {}/{}: something new appeared on the screen, so the rest of your lines did not run. Deal with it first if it is in the way, then carry on from where you stopped", self.ran, self.got)), now, out) }
@@ -203,6 +216,7 @@ impl State {
                         self.ended = true;
                         if !normal { self.pending.push("your reply was cut off; its last unfinished line did not run".into()) }
                         self.take(i, tail.into_iter().collect(), now, out);
+                        self.judge(now, out);
                         if self.got == 0 { self.next = Next::Change }
                     }
                 }
@@ -216,9 +230,16 @@ impl State {
                 let a = a.clone();
                 if !fresh && !a.free { let s = format!("did {}/{} stale: the screen changed under \"{}\"", self.ran, self.got, a.action.encode()); return self.cancel(Some(s), now, out) }
                 match verdict {
-                    Verdict::Allow => { out.push(Effect::Inject(a.clone())); self.exec = Some((a, Phase::Injecting)) }
+                    Verdict::Allow => { self.got_through(&a); out.push(Effect::Inject(a.clone())); self.exec = Some((a, Phase::Injecting)) }
                     Verdict::Confirm(l) => { self.mode = Mode::Confirm(a.id); out.push(Effect::AskConfirm(a.id, l)); self.exec = Some((a, Phase::Confirming)) }
-                    Verdict::Refuse(w) => self.cancel(Some(format!("refused \"{}\": {w}", a.action.encode())), now, out),
+                    Verdict::Refuse(w) => {
+                        self.cancel(Some(format!("refused \"{}\": {w}", a.action.encode())), now, out);
+                        // A refusal ends the turn, so a turn with a refusal and nothing allowed had every action refused.
+                        if a.rule == 0 && !a.reflex && !self.allowed {
+                            self.refused += 1;
+                            if self.refused >= REFUSED_MAX { self.stuck("every action was refused", now, out) }
+                        }
+                    }
                 }
             }
             Done(id) => if matches!(&self.exec, Some((a, Phase::Injecting)) if a.id == id) {
@@ -277,8 +298,11 @@ impl State {
             match l {
                 Line::Bad(s) => return self.cancel(Some(format!("did {}/{} bad \"{s}\"", self.ran, self.got + 1)), now, out),
                 Line::Prose => {}
-                Line::Act(Action::Free) => self.free = true,
                 Line::Act(a) => {
+                    // A line that differs from last time is a new attempt, so it runs as usual.
+                    if self.wary && self.prev.get(self.wrote.len()) != Some(&a) { self.wary = false }
+                    self.wrote.push(a.clone());
+                    if a == Action::Free { self.free = true; continue }
                     let y = a.yields();
                     self.got += 1;
                     let a = self.act(a, false);
@@ -287,18 +311,44 @@ impl State {
                         self.parser.reset();
                         self.ended = true;
                         if self.slots[slot].st == St::Busy { self.slots[slot].st = St::Drain; self.slots[slot].since = now; out.push(Effect::Interrupt(slot)) }
-                        return;
+                        return self.judge(now, out);
                     }
                 }
             }
         }
     }
 
+    /// The screen moved: repeats from before this are not stuck, and held lines may run.
+    fn stirred(&mut self) { self.calm = 0; self.wary = false }
+
+    fn got_through(&mut self, a: &Act) { if a.rule == 0 && !a.reflex { (self.allowed, self.refused) = (true, 0) } }
+
+    /// The model has written all of this turn's lines. Compares them with the last turn's.
+    fn judge(&mut self, now: Ms, out: &mut Vec<Effect>) {
+        if std::mem::replace(&mut self.judged, true) { return }
+        let wrote = std::mem::take(&mut self.wrote);
+        // Only turns that touch the computer count. Waiting, watching, rules and reflexes are allowed to repeat.
+        let counts = wrote.iter().any(|a| a.is_input()) && !wrote.iter().any(|a| matches!(a, Action::When { .. } | Action::Hit { .. })) && self.rules.is_empty() && self.armed.is_none();
+        let again = counts && wrote == self.prev;
+        self.same = if again { self.same.saturating_add(1).min(3) } else { 0 };
+        // Still wary means: warned after two turns that changed nothing, nothing has changed since, and every line came back the same.
+        if std::mem::replace(&mut self.wary, false) && again { return self.stuck("the same actions changed nothing three times", now, out) }
+        self.prev = if counts { wrote } else { vec![] };
+    }
+
+    /// Ends the task without claiming success. Nothing that was waiting runs.
+    fn stuck(&mut self, why: &str, now: Ms, out: &mut Vec<Effect>) {
+        self.cancel(None, now, out);
+        self.mode = Mode::Idle;
+        self.pending.clear();
+        out.push(Effect::Stuck(why.into()));
+    }
+
     fn log(&mut self, a: &Action) { self.memory.recent.push_back(a.encode()); if self.memory.recent.len() > 10 { self.memory.recent.pop_front(); } }
 
     /// Starts whatever can start now: the next action, a new turn, or a standby session.
     fn pump(&mut self, now: Ms, out: &mut Vec<Effect>) {
-        while self.mode == Mode::Run && self.exec.is_none() && !self.held {
+        while self.mode == Mode::Run && self.exec.is_none() && !self.held && !self.wary {
             let Some(a) = self.queue.pop_front() else { break };
             debug_assert_eq!(a.epoch, self.epoch);
             if a.action.is_input() { out.push(Effect::Check(a.clone())); self.exec = Some((a, Phase::Checking)); break }
@@ -341,6 +391,10 @@ impl State {
         let mut st = format!("f{}", self.frame);
         if self.got > 0 && !self.pending.iter().any(|p| p.starts_with("did ")) { st += &format!(" did {}/{}", self.ran, self.got) }
         if !self.rules.is_empty() { st += &format!("\nrules on: {}", self.rules.iter().map(|r| format!("{} fired {}", r.act.encode(), r.fired)).collect::<Vec<_>>().join(", ")) }
+        // Two turns in a row wrote the same lines and nothing on the screen changed since the first of them.
+        if self.same >= 1 && self.calm >= 2 { self.wary = true; st += "\nYou wrote the same lines twice and nothing on the screen changed. Try something different: if the same lines come a third time, they will not run and the task will end as stuck." }
+        self.calm = (self.calm + 1).min(3);
+        (self.judged, self.allowed) = (false, false);
         let whole = self.fresh_slot || self.cfg.stateless;
         for p in self.pending.drain(..) { if !(whole && p.starts_with("TASK: ")) { st += "\n"; st += &p } }
         if whole { st = format!("{}\n{st}", self.handoff()) }

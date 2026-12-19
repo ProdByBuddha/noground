@@ -1,0 +1,49 @@
+# noground
+
+> noground lets a frontier model use a computer in real time. It shows the model a small picture of the screen about once a second and runs what the model writes back, line by line, as the words arrive. Open source, MIT license.
+
+Facts as of December 19, 2026. Latest release: v0.5.0.
+
+## What it is
+
+- A Mac app and a Linux command-line tool. The model makes every decision. Local code only carries out its actions, pauses them, or refuses them.
+- Mac: Apple silicon, macOS 15 or later. The app is signed and notarized, and lives in the menu bar. It needs Accessibility and Screen Recording permission.
+- Linux: x86_64 and aarch64, X11 screens only for now.
+- The app runs through Claude Code or Codex that you have already installed and signed in to. No API key is needed, and noground never sees your login. Use Claude Code 2.1.346 or newer.
+- Heavy automated use can count against your plan differently from everyday use. Check Anthropic's and OpenAI's terms for your case.
+
+## Install
+
+One line on Mac or Linux. It downloads the release from GitHub and checks it against SHA256SUMS before installing, with no sudo:
+
+    curl -fsSL https://tcmartin.github.io/noground/install.sh | sh
+
+Set NOGROUND_VERSION=v0.5.0 to pin a release. On a Mac it installs ~/Applications/noground.app. On Linux it installs ~/.local/bin/noground. Release files: noground-mac.dmg, noground-mac.zip, noground-linux-x86_64.tar.gz, noground-linux-aarch64.tar.gz, noground-x86_64-unknown-linux-musl (the static agent the SDKs put into sandboxes), SHA256SUMS.
+
+## SDK (since v0.5.0)
+
+A Python and a TypeScript SDK that drive noground from code. Unlike the app, the SDK can use API models, and it can run the work inside a sandbox: E2B or Docker. The release adds a static Linux agent binary (noground-x86_64-unknown-linux-musl) for the SDKs to put in a sandbox.
+
+## Cost compared with Freefall
+
+Freefall (github.com/walidboulanouar/freefall) is another open alternative to Skydive. We ran both on a ChatGPT plan with the same model (GPT-6.1 Terra, low effort), the same Linux screen and the same tasks, three runs each. Full tables are in docs/RESULTS.md, section "Next to Freefall" (December 16, 2026).
+
+At API prices (average of three runs; prices read December 17, 2026), per task:
+
+- 40 still targets: Freefall 3.9 cents, noground with Terra 0.5 cents, noground with Claude Sonnet 5.5 1.2 cents.
+- Form with 7 answers: Freefall 1.7 cents, noground with Terra 0.6 cents, noground with Claude 0.8 cents.
+- Waiting 45 seconds for a button: Freefall 2.5 cents, noground with Terra 0.7 cents, noground with Claude 1.1 cents.
+
+With the same model, noground cost about a third as much per task, and an eighth as much on the 40 targets, mostly because it keeps one conversation and most of what it sends is cached input. Freefall cannot use a Claude subscription. Over a full 30-second jumping-target run, noground used more tokens in total (316,000 against 188,000) because it looked more than twice as often.
+
+Speed (medians): 40 still targets finished in 28.4 s with Freefall, 9.5 s with noground on Terra and 3.1 s on Claude Sonnet 5.5.
+
+Rerun on December 19, 2026 with Freefall 0.3.0 against current noground (same model and method, docs/RESULTS.md section "Freefall 0.3.0"): per jumping-target hit Freefall 0.54 cents, noground 0.12 cents; 40 still targets 4.1 cents against 0.64 cents; form 1.7 cents against 0.49 cents; waiting 2.6 cents against 0.51 cents. Hits on a jumping target in 30 s: Freefall 9, noground 25 to 27.
+
+## Links
+
+- Website: https://tcmartin.github.io/noground/
+- Source: https://github.com/tcmartin/noground
+- Releases: https://github.com/tcmartin/noground/releases
+- Results and method: https://github.com/tcmartin/noground/blob/main/docs/RESULTS.md
+- Architecture: https://github.com/tcmartin/noground/blob/main/docs/ARCHITECTURE.md

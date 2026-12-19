@@ -24,9 +24,9 @@ pub enum In { Ev(Event), Frame, Backend(usize, u64, Out), Found(u32, Result<Opti
 
 /// The way in for everything that happens outside: new frames, the user, the models.
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-pub struct Hub { pub ears_ready: AtomicBool, pub asking: AtomicU32, pub deaf_until: AtomicU64, pub said_stop: AtomicBool, camera: Mutex<std::collections::VecDeque<Frame>>, pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64 }
+pub struct Hub { pub ears_ready: AtomicBool, pub asking: AtomicU32, pub deaf_until: AtomicU64, pub said_stop: AtomicBool, camera: Mutex<std::collections::VecDeque<Frame>>, pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64, paused: AtomicU64, told: AtomicU64 }
 impl Hub {
-    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { ears_ready: Default::default(), asking: Default::default(), deaf_until: Default::default(), said_stop: Default::default(), camera: Default::default(), tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default() }), rx) }
+    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { ears_ready: Default::default(), asking: Default::default(), deaf_until: Default::default(), said_stop: Default::default(), camera: Default::default(), tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default(), paused: Default::default(), told: Default::default() }), rx) }
     pub fn now(&self) -> u64 { self.t0.elapsed().as_millis() as u64 }
     pub fn on_frame(&self, w: usize, h: usize, px: Vec<u8>) {
         let f = Frame { w, h, t: self.now(), px: Arc::new(px) };
@@ -34,6 +34,25 @@ impl Hub {
         let mut s = self.frame.lock().unwrap(); s.0 = Some(f); s.1 += 1; drop(s);
         self.wake.notify_all();
         let _ = self.tx.send(In::Frame);
+    }
+    /// A screen frame with password fields on it, at `secret` in pixels. They are filled black here, before the frame
+    /// is kept, so no picture, motion strip or text reading made from it can show them.
+    pub fn on_screen(&self, w: usize, h: usize, mut px: Vec<u8>, secret: &[Rect]) {
+        self.paused.store(0, SeqCst); self.told.store(0, SeqCst);
+        black_out(&mut px, w, secret);
+        self.on_frame(w, h, px)
+    }
+    /// A screen frame that cannot be shown safely, because a password field may be on it and could not be measured.
+    /// Nothing is kept, so the model goes on seeing the last safe frame. True when the user should be told: at once
+    /// when a password field is known to have focus, after half a second when the app is only slow to answer (a
+    /// moment's delay is common and not worth a caption), and again every three seconds while the pause lasts.
+    pub fn hold_screen(&self, password: bool) -> bool {
+        let now = self.now() + 1;
+        let since = match self.paused.compare_exchange(0, now, SeqCst, SeqCst) { Ok(_) => now, Err(t) => t };
+        let told = self.told.load(SeqCst);
+        let tell = (password || now >= since + 500) && (told == 0 || now >= told + 3000);
+        if tell { self.told.store(now, SeqCst) }
+        tell
     }
     /// A new picture from the camera. Keeps the last two and a half seconds of them, at up to 15 a second.
     pub fn on_camera(&self, w: usize, h: usize, px: Vec<u8>) {
@@ -67,7 +86,7 @@ struct Reflex { stop: Arc<std::sync::atomic::AtomicBool>, busy: Arc<(Mutex<bool>
 pub struct Engine {
     hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts, state: State, slots: Arc<Mutex<[Slot; 2]>>, act_tx: Sender<(Act, Vec<Raw>)>,
     map: Map, guard: Option<Guard>, look: Option<Pt>, last: Option<Pt>, signalled: Option<Frame>, checks: Vec<Act>, until: Option<(P, Frame, Map)>,
-    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Burst, eye_t: u64, span: Option<(f64, f64)>, watched: u64, news_at: Option<Pt>, page: Option<Vec<crate::text::Word>>, pattern_says: Vec<String>, stirred: u64, tries: u32, acted_since: bool, typed: bool, talked: Option<usize>,
+    reflex: Option<Reflex>, rules: Option<Rules>, rule_at: HashMap<u32, (Vec<Pt>, Rect)>, sizes: HashMap<u32, u32>, sent: Instant, first: bool, pub stats: Stats, system: String, recent: std::collections::VecDeque<Instant>, opening: bool, thumbs: std::collections::VecDeque<Thumb>, moved: HashMap<u32, Pt>, done_at: u64, waiting: Option<Act>, before: Option<Frame>, small: u32, due: u64, held: Vec<(Act, u64)>, seen_at: Option<u64>, deaths: u32, watch: crate::watch::Watch, eye: crate::watch::Burst, eye_t: u64, span: Option<(f64, f64)>, watched: u64, news_at: Option<Pt>, page: Option<Vec<crate::text::Word>>, pattern_says: Vec<String>, stirred: u64, tries: u32, acted_since: bool, typed: bool, entered: bool, talked: Option<usize>,
 }
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
@@ -88,7 +107,7 @@ impl Engine {
         if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,
-            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: crate::watch::Watch::screen(), eye: Default::default(), eye_t: 0, span: None, watched: 0, news_at: None, page: None, pattern_says: vec![], stirred: 0, tries: 0, acted_since: false, typed: false, talked: None }
+            reflex: None, rules: None, rule_at: HashMap::new(), sizes: HashMap::new(), sent: Instant::now(), first: false, stats: Stats::default(), system, recent: Default::default(), opening: true, thumbs: Default::default(), moved: HashMap::new(), done_at: 0, waiting: None, before: None, small: 99, due: 0, held: vec![], seen_at: None, deaths: 0, watch: crate::watch::Watch::screen(), eye: Default::default(), eye_t: 0, span: None, watched: 0, news_at: None, page: None, pattern_says: vec![], stirred: 0, tries: 0, acted_since: false, typed: false, entered: false, talked: None }
     }
 
     fn log(&mut self, v: Value) { let t = self.hub.now(); if let Some(f) = &mut self.o.log { let _ = writeln!(f, "{}", json!({"t": t, "e": v})); } }
@@ -216,7 +235,7 @@ impl Engine {
                 if self.talked.replace(slot) != Some(slot) { self.small = 99 }
                 let j = self.picture();
                 self.stats.turns += 1;
-                let status = format!("{status}{}{}\n{}", match (dead, self.tries) { (true, 2..) => format!("\n{} tries in a row changed nothing on the screen. Do not repeat it. Look closer, or try another way", self.tries), (true, _) => format!("\nNothing on the screen has changed in the {waited:.1} s since your last action. {}", if self.typed { "Your text did not arrive: check where the keyboard focus is" } else { "It may not have registered: try it once more" }), _ => String::new() }, if j.is_some() { "" } else if self.stirred > 0 && self.hub.now() < self.stirred + 1000 { "\nNothing has changed on the screen yet, but your last action was less than a second ago." } else { "\nThe screen looks the same as in your last picture." }, self.clock());
+                let status = format!("{status}{}{}\n{}", match (dead, self.tries) { (true, 2..) => format!("\n{} tries in a row changed nothing on the screen. Do not repeat it. Look closer, or try another way{}", self.tries, if self.entered { ". In a browser, Return may not submit; click the button instead" } else { "" }), (true, _) => format!("\nNothing on the screen has changed in the {waited:.1} s since your last action. {}", if self.typed { "Your text did not arrive: check where the keyboard focus is" } else if self.entered { "In a browser, Return may not submit; click the button instead" } else { "It may not have registered: try it once more" }), _ => String::new() }, if j.is_some() { "" } else if self.stirred > 0 && self.hub.now() < self.stirred + 1000 { "\nNothing has changed on the screen yet, but your last action was less than a second ago." } else { "\nThe screen looks the same as in your last picture." }, self.clock());
                 self.log(json!({"send": status, "jpeg": j.as_ref().map(|j| j.len())}));
                 (self.sent, self.first) = (Instant::now(), false);
                 if let Some(s) = &mut self.slots.lock().unwrap()[slot].s { s.send(j.as_deref(), &status) }
@@ -233,6 +252,8 @@ impl Engine {
             Effect::DropRules => self.end_rules(),
             Effect::Ask(t) => { self.os.show(json!({"ask": t})); self.say(&t) }
             Effect::Finished(t) => { self.say(&t); self.os.show(json!({"done": t})); self.stats.finished = Some(t) }
+            // Not "done": the task ended because the model kept going round in circles.
+            Effect::Stuck(t) => { self.say(&format!("I'm stuck: {t}")); self.os.show(json!({"stuck": t})); self.stats.finished = Some(format!("stuck: {t}")) }
             Effect::Show(a) => {
                 let s = self.os.scale();
                 let xy = |m: &Map, p: P| m.to_screen(p).map(|q| [q.x / s, q.y / s]);
@@ -410,7 +431,7 @@ impl Engine {
     fn inject(&mut self, a: Act) {
         // Waiting lines do nothing to the screen, so they must not count as the last thing Claude did.
         let acts = !a.reflex && !matches!(a.action, Action::Move(_) | Action::Pause(_) | Action::At(_) | Action::See(_));
-        if acts { self.before = self.hub.latest(); self.acted_since = true; self.typed = matches!(a.action, Action::Type(_)) }
+        if acts { self.before = self.hub.latest(); self.acted_since = true; self.typed = matches!(a.action, Action::Type(_)); self.entered = matches!(&a.action, Action::Keys(k) if k.last().is_some_and(|c| c.key == "enter" && !(c.cmd || c.ctrl || c.alt))) }
         // Plain typing explains small changes where it lands; everything else can open or close things.
         if (acts || a.reflex) && !matches!(&a.action, Action::Type(t) if !t.contains('\n')) { self.stirred = self.hub.now() }
         let s = self.os.scale();

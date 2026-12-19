@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "noground"
+version = "0.5.0"
+description = "Fast, low-cost computer use for any model: action lines instead of tool calls, run inside the sandbox as they stream."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+authors = [{ name = "Trevor Martin" }]
+keywords = ["computer use", "agents", "e2b", "llm", "automation", "openai", "anthropic", "claude"]
+classifiers = ["Programming Language :: Python :: 3", "Operating System :: OS Independent", "Topic :: Software Development :: Libraries"]
+dependencies = ["httpx>=0.25"]
+
+[project.optional-dependencies]
+e2b = ["e2b-desktop>=2"]
+test = ["pytest>=7", "pytest-asyncio>=0.21"]
+
+[project.urls]
+Homepage = "https://github.com/tcmartin/noground"
+Source = "https://github.com/tcmartin/noground/tree/main/sdk/python"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/noground"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

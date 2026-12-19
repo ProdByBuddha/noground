@@ -4,9 +4,15 @@
 
 A frontier model using your computer in real time.
 
-noground shows Claude (or GPT through Codex) a small picture of your screen and runs what it writes back, line by line, as the words arrive. It talks to Claude by running your own installed copy of Claude Code, unmodified; noground never sees your login. There are no tool calls and no API keys. The model makes every decision; local code only carries them out, pauses them or refuses them.
+noground shows Claude (or GPT through Codex) a small picture of your screen and runs what it writes back, line by line, as the words arrive. It talks to Claude by running your own installed copy of Claude Code, unmodified; noground never sees your login. The app makes no tool calls and uses no API keys. The model makes every decision; local code only carries them out, pauses them or refuses them.
 
-[**Website and videos**](https://tcmartin.github.io/noground/) · [**Download for Mac or Linux**](https://github.com/tcmartin/noground/releases/latest)
+[**Website and videos**](https://tcmartin.github.io/noground/) · [**Download for Mac or Linux**](https://github.com/tcmartin/noground/releases/latest) · [**SDK for Python and TypeScript**](#build-it-into-your-product)
+
+Install on Mac or Linux with one line. It checks the download against the release checksums and needs no sudo:
+
+```bash
+curl -fsSL https://tcmartin.github.io/noground/install.sh | sh
+```
 
 ## What you need
 
@@ -73,12 +79,39 @@ Full numbers, conditions and the comparison with Skydive are in [docs/RESULTS.md
 
 Why it is cheap: nothing is sent while the screen is still, an action costs about three tokens because points are plain digits, and one reply can hold dozens of actions.
 
+## Build it into your product
+
+The same engine is a library for Python and TypeScript, for products that run computer use in cloud sandboxes such as [E2B](https://e2b.dev) or Docker, with any model, through its API.
+
+```python
+from noground import Computer, E2B, Anthropic
+
+async with Computer(E2B(), Anthropic("claude-sonnet-5-5")) as pc:
+    r = await pc.run("In Wikipedia, look up Duluth, Minnesota and tell me its population")
+    print(r.text)   # Duluth's population was 86,697 at the 2020 census...
+```
+
+```ts
+import { Computer, E2B, OpenAI } from "noground";
+const pc = new Computer(new E2B(), new OpenAI("gpt-6.1-terra", { reasoningEffort: "low" }));
+console.log((await pc.run("Fill in the signup form with the test user")).text);
+await pc.close();
+```
+
+noground itself runs inside the sandbox, next to the screen: it watches, clicks, types and runs reflexes there. Your program only passes the model's pictures and text back and forth, so your API key never enters the sandbox, and seeing and clicking never wait on the network. Models: any OpenAI-compatible Chat Completions API, or Anthropic's Messages API. No tool calling needed.
+
+`noground proxy` answers both API formats with your own Claude Code or Codex login, on this computer only, so you can test an integration end to end without paying for API calls.
+
+[Python](sdk/python/README.md) · [TypeScript](sdk/js/README.md) · [How close it is to noground itself](docs/SDK.md)
+
 ## What is checked, and what is not
 
 A checker runs the real scheduler through every order of events up to seven steps deep (54 million steps) and confirms, among other things, that nothing runs after you take over or stop, that no action runs on a screen that changed under it, and that a paused action runs only after your yes. It also confirms that nothing is clicked while you are still talking. Rules can only do what Claude wrote, stop the moment you take over, and never run for more than a minute without a new look. It also confirms that Claude stops when something unexpected appears, is told when an interrupted action may have gone through, and does not finish before seeing the result. Twenty-one bugs planted on purpose are all caught.
 
 That does not cover everything:
 - The pause before risky buttons depends on their words. On a Mac, noground asks the app for the button's name and, if there is none, reads it off the screen. A button with only an icon has no words. Use `--strict` to be asked about those too.
+- On a Mac, password fields are blacked out of every picture before the model or anything else in noground sees it. noground checks the field with keyboard focus for each frame. If that field is a password field it cannot measure, or the app does not answer in time, noground holds the frame back and says "Paused: a password field is on screen" until focus moves away. Other password fields in the front window are found by a quick background scan, so a large page or a field that just moved can slip through for a moment. A password shown as plain text stays hidden only while its field keeps focus. Fields that an app does not report as password fields, such as ones drawn by a game or a remote desktop, are not hidden. Only the front app's focused window is scanned, and the `--record` demo video is not masked (it stays on your Mac).
+- On Linux, password fields are not hidden. X11 gives noground no way to find them, so do not show it a screen with a password on it.
 - **Versions before 0.3.0 could press Send or Delete without asking** when the app was too busy to name the button. Please update.
 - The first run of a new build needs a minute or so before planning ahead works, while macOS prepares its text reader.
 - On Linux there are no button labels or planning ahead yet, so only the app list and the model's own judgement protect you.

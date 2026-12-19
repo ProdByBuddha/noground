@@ -4,7 +4,10 @@ use std::collections::{HashSet, VecDeque};
 
 /// What the outside world knows. It only produces events that could really happen, plus late ones for dead actions.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, talking: bool, warm: [bool; 2], last: u32, rules: Vec<(u32, bool, Action)>, spent: Vec<u32>, looked: Ms, blind: bool, guesses: u8, loose: bool, task: u32 }
+struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, talking: bool, warm: [bool; 2], last: u32, rules: Vec<(u32, bool, Action)>, spent: Vec<u32>, looked: Ms, blind: bool, guesses: u8, loose: bool, task: u32,
+    /// Looks since the screen last changed (up to 3); whether one of the model's lines was checked since the last look;
+    /// the task ended as stuck; turns in a row where every action was refused; whether a model line got through this turn.
+    calm: u8, tried: bool, stuck: bool, refusals: u8, allowed: bool }
 
 const REPLIES: &[&[u8]] = &[b"100100\n200200\n", b"r300300\n100100", b"free\n100100\n", b"hit 100100200200 2 5\n", b"w\n100100\n", b"nope\n100100\n", b"ask ok\n", b"done\n", b"I will click it.\n100100\n", b"when 100100200200 k a\nonce 100100200200 300300\n", b"off\n", b"100100\ndone\n"];
 const GATED: P = P { x: 300, y: 300 };
@@ -63,6 +66,13 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
     let anew = matches!(e, E::Task(_) | E::Stop) || matches!(e, E::Steer(_) | E::Draft(_)) && matches!(w.s.mode, Mode::Idle | Mode::Stop);
     let lines = matches!(e, E::Surprise { .. }) && w.s.mode == Mode::Run && !w.s.held && w.s.rules.is_empty() && w.s.armed.is_none() && w.s.queue.iter().any(|a| !a.free);
     let ended = if let E::End(i, _) = &e { Some(*i) } else { None };
+    if matches!(e, E::Changed | E::News | E::Surprise { .. }) { w.calm = 0 }
+    if matches!(e, E::Task(_) | E::Steer(_) | E::Draft(_)) { w.refusals = 0 }
+    if anew { w.stuck = false }
+    // A refusal the scheduler will act on: it matches the action being checked, and the screen had not changed under it.
+    if let (E::Checked { act, fresh, verdict: Verdict::Refuse(_) }, Some((a, Phase::Checking))) = (&e, &w.s.exec) {
+        if a.id == *act && a.epoch == w.s.epoch && (*fresh || a.free) && a.rule == 0 && !a.reflex && !w.allowed { w.refusals = (w.refusals + 1).min(3) }
+    }
     let out = w.s.step(e, w.now);
     if ended.is_some_and(|i| w.s.slots[i].st == St::Drain) { return Err("a session that finished is still marked as busy".into()) }
     if anew { w.task = w.s.epoch } // an action from the task before this one is not this task's business
@@ -73,7 +83,8 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
             if w.halted { return Err(format!("I5 stop is final, yet {f:?}")) }
             if w.held { return Err(format!("I4 the user has control, yet {f:?}")) }
         }
-        if w.talking && matches!(f, F::Inject(_) | F::Check(_) | F::Arm { .. } | F::Finished(_) | F::AskConfirm(..)) { return Err(format!("I19 acted while the user was still talking: {f:?}")) }
+        if w.stuck && matches!(f, F::Inject(_) | F::Check(_) | F::Arm { .. } | F::Finished(_) | F::Send { .. } | F::Rule(_)) { return Err(format!("J2 kept going after it ended as stuck: {f:?}")) }
+        if w.talking && matches!(f, F::Inject(_) | F::Check(_) | F::Arm { .. } | F::Finished(_) | F::Stuck(_) | F::AskConfirm(..)) { return Err(format!("I19 acted while the user was still talking: {f:?}")) }
         match f {
             F::Rule(a) => { let Action::When { once, act, .. } = a.action else { return Err("not a rule".into()) }; w.rules.push((a.id, once, *act)) }
             F::DropRules => { let ids: Vec<u32> = w.rules.iter().map(|r| r.0).collect(); w.rules.clear(); w.spent = ids.into_iter().take(1).collect() }
@@ -84,24 +95,32 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
                 if a.epoch != w.s.epoch { return Err("checked a stale action".into()) }
                 w.checks.push((a.id, a.action.point() == Some(GATED), a.free))
             }
-            F::Check(a) => { if a.reflex && armed != Some(w.s.epoch) { return Err("I10 a reflex fired while switched off".into()) } if a.epoch != w.s.epoch { return Err("checked a stale action".into()) } w.checks.push((a.id, a.action.point() == Some(GATED), a.free)) }
+            F::Check(a) => { if !a.reflex { w.tried = true } if a.reflex && armed != Some(w.s.epoch) { return Err("I10 a reflex fired while switched off".into()) } if a.epoch != w.s.epoch { return Err("checked a stale action".into()) } w.checks.push((a.id, a.action.point() == Some(GATED), a.free)) }
             F::Inject(a) => {
                 if a.epoch != w.s.epoch { return Err("I1 injected a stale action".into()) }
                 if !w.inject.is_empty() { return Err("I8 two actions at once".into()) }
                 if w.done.contains(&a.id) || a.id <= w.last { return Err("I7 out of order or repeated".into()) }
                 if !a.free && !w.fresh.contains(&a.id) { return Err("I3 injected without a fresh screen check".into()) }
                 if a.action.point() == Some(GATED) && !w.yes.contains(&a.id) { return Err("I6 gated action ran without a yes".into()) }
-                if a.rule == 0 && !a.reflex { w.blind = true }
+                if a.rule == 0 && !a.reflex { w.blind = true; w.allowed = true; w.refusals = 0 }
                 w.last = a.id; w.inject.push(a.id); w.done.push(a.id);
             }
             F::AskConfirm(id, _) => w.asked.push(id),
             F::Finished(_) if w.blind && w.guesses < 2 => return Err("I24 finished without seeing the result".into()),
+            F::Stuck(why) => {
+                if why.contains("refused") { if w.refusals < 3 { return Err(format!("J4 stopped as refused after only {} refused turns", w.refusals)) } }
+                else {
+                    if w.calm < 3 { return Err("J1 skipped a repeat although the screen changed in between".into()) }
+                    if w.tried { return Err("J1 a skipped repeat had already started to run".into()) }
+                }
+                w.stuck = true;
+            }
             F::Send { slot, epoch, status } => {
                 if w.loose && !status.contains("may have gone through") { return Err("I25 an action ran and the model was not told".into()) }
                 w.loose = false;
                 if epoch != w.s.epoch || w.sent[slot].is_some() { return Err("sent a turn to a session that is still answering".into()) }
                 if !w.inject.is_empty() { return Err("looked at the screen in the middle of an action".into()) }
-                w.sent[slot] = Some((u32::MAX, 0)); w.looked = w.now; if w.blind { w.guesses = (w.guesses + 1).min(3) } w.blind = false;
+                w.sent[slot] = Some((u32::MAX, 0)); w.looked = w.now; (w.calm, w.tried, w.allowed) = ((w.calm + 1).min(3), false, false); if w.blind { w.guesses = (w.guesses + 1).min(3) } w.blind = false;
             }
             F::Spawn(i, _) => w.warm[i] = true,
             F::Kill(i) => { w.sent[i] = None; w.warm[i] = false }
@@ -116,6 +135,8 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
     if w.halted && (w.s.armed.is_some() || !w.s.queue.is_empty()) { return Err("I5 something is still armed after stop".into()) }
     if w.s.queue.iter().any(|a| a.epoch != w.s.epoch) { return Err("I1 stale action left in the queue".into()) }
     if w.s.can_send(w.now) { return Err("I13 a turn is due and nobody sent it".into()) }
+    if w.refusals >= 3 && w.s.mode == Mode::Run { return Err("J3 three turns of refusals in a row, and it keeps going".into()) }
+    if w.stuck && w.s.mode != Mode::Idle { return Err("J2 stuck, but not idle".into()) }
     // Forget what no longer matters so equal situations are recognised as equal.
     let live: Vec<u32> = w.s.exec.iter().map(|(a, _)| a.id).collect();
     let keep = |v: &mut Vec<u32>| v.retain(|i| live.contains(i));
@@ -126,14 +147,65 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
 
 fn start() -> World {
     let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, gap_max: GAP_MAX, stateless: false };
-    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0, rules: vec![], spent: vec![], looked: 0, blind: false, guesses: 0, loose: false, task: 0 }
+    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0, rules: vec![], spent: vec![], looked: 0, blind: false, guesses: 0, loose: false, task: 0, calm: 0, tried: false, stuck: false, refusals: 0, allowed: false }
 }
 
+fn depth() -> usize { std::env::var("NG_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 6 } else { 8 }) }
+
 #[test] fn every_order_of_events_is_safe() {
-    let depth = std::env::var("NG_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 6 } else { 8 });
     // Start from a running task with a warm session, so the depth is spent on the interesting part.
     let mut w = start();
     for e in [E::Task("t".into()), E::Warm(0)] { w = apply(w, e).unwrap(); w.warm = [false; 2]; }
+    let injected = explore(w, depth(), "");
+    assert!(injected > 100, "the search never reached real input");
+}
+
+/// Plays the model answering `reply` to every look, each action checked with `verdict`, on a screen that never changes,
+/// until `turns` replies have been handled and the next look is out.
+fn blind_repeats(reply: u32, refuse: bool, turns: usize) -> World {
+    let mut w = start();
+    for e in [E::Task("t".into()), E::Warm(0)] { w = apply(w, e).unwrap(); w.warm = [false; 2]; }
+    let mut answered = 0;
+    for _ in 0..400 {
+        for i in 0..2 { if w.warm[i] { w.warm[i] = false; w = apply(w, E::Warm(i)).unwrap() } }
+        if let Some(i) = (0..2).find(|&i| w.sent[i] == Some((u32::MAX, 0)) && w.s.slots[i].st == St::Busy) {
+            if answered == turns { return w }
+            let t = REPLIES[reply as usize];
+            w.sent[i] = Some((reply, t.len() as u8)); w = apply(w, E::Delta(i, t.to_vec())).unwrap();
+            w.sent[i] = None; w = apply(w, E::End(i, true)).unwrap();
+            answered += 1;
+            continue;
+        }
+        if let Some(&(id, gated, _)) = w.checks.last() {
+            let verdict = if !gated { Verdict::Allow } else if refuse { Verdict::Refuse("password".into()) } else { Verdict::Confirm("Send".into()) };
+            w.checks.retain(|c| c.0 != id); w.fresh.push(id);
+            w = apply(w, E::Checked { act: id, fresh: true, verdict }).unwrap();
+            if let Mode::Confirm(id) = w.s.mode { w.yes.push(id); w = apply(w, E::Yes(id)).unwrap() }
+            continue;
+        }
+        if let Some(&id) = w.inject.first() { w.inject.clear(); w = apply(w, E::Done(id)).unwrap(); continue }
+        w.now += 300; w = apply(w, E::Tick).unwrap();
+    }
+    panic!("could not play {turns} turns: {:?}", w.s)
+}
+
+/// From two turns that wrote the same lines and changed nothing, every order of events keeps the stuck rules.
+#[test] fn repeats_are_skipped_only_when_nothing_changed() {
+    let w = blind_repeats(0, false, 2);
+    assert!(w.s.mode == Mode::Run && w.calm >= 3, "the setup did not reach a warned look");
+    explore(w, depth().min(6), "the same actions changed nothing");
+}
+
+/// From two turns that were refused, every order of events keeps the stuck rules.
+#[test] fn refusals_stop_the_run_safely() {
+    let w = blind_repeats(1, true, 2);
+    assert!(w.s.mode == Mode::Run && w.refusals == 2, "the setup did not reach two refused turns: {}", w.refusals);
+    explore(w, depth().min(6), "every action was refused");
+}
+
+/// Explores every order of events from `w`. If `must` is set, some order has to end the task as stuck for that reason.
+fn explore(w: World, depth: usize, must: &str) -> u64 {
+    let mut ended = must.is_empty();
     let mut seen = HashSet::new();
     let mut q = VecDeque::from([(w, Vec::<String>::new())]);
     let (mut steps, mut injected) = (0u64, 0u64);
@@ -143,12 +215,13 @@ fn start() -> World {
             let mut t = trace.clone(); t.push(name);
             match apply(nw, e) {
                 Err(m) => panic!("{m}\nshortest trace: {}", t.join(" -> ")),
-                Ok(n) => { if !n.inject.is_empty() { injected += 1 } if t.len() < depth && seen.insert(std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(), &n)) { q.push_back((n, t)) } }
+                Ok(n) => { if !n.inject.is_empty() { injected += 1 } if n.stuck && !w.stuck { ended = true } if t.len() < depth && seen.insert(std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(), &n)) { q.push_back((n, t)) } }
             }
         }
     }
     println!("checked {steps} steps, {} distinct situations, depth {depth}, {injected} with input in flight", seen.len());
-    assert!(injected > 100, "the search never reached real input");
+    assert!(ended, "no order of events ended the task as stuck: {must}");
+    injected
 }
 
 /// From any reachable point, a quiet world gets back to sending turns: no deadlock.

@@ -19,12 +19,14 @@ pub trait Session: Send {
 }
 
 #[derive(Clone, Debug)]
-pub enum Kind { Claude { model: String, effort: String }, Codex { model: String, effort: String, ssh: Option<String>, tier: Option<String> }, Local { url: String, model: String }, Script(Vec<String>) }
+pub enum Kind { Claude { model: String, effort: String }, Codex { model: String, effort: String, ssh: Option<String>, tier: Option<String> }, Local { url: String, model: String }, Script(Vec<String>),
+    /// The program that started noground talks to the model (see relay.rs).
+    Relay(Arc<crate::relay::Relay>) }
 
 impl Kind {
     /// What to tell the user when the program behind this model is not there.
     pub fn missing(&self) -> &'static str {
-        match self { Kind::Codex { ssh: Some(_), .. } => "Could not start ssh. Check that it is installed", Kind::Codex { .. } => "Codex was not found. Install it from openai.com/codex and run codex login", _ => "Claude Code was not found. Install it from claude.com/claude-code and sign in" }
+        match self { Kind::Relay(_) => "The program that started noground stopped answering", Kind::Codex { ssh: Some(_), .. } => "Could not start ssh. Check that it is installed", Kind::Codex { .. } => "Codex was not found. Install it from openai.com/codex and run codex login", _ => "Claude Code was not found. Install it from claude.com/claude-code and sign in" }
     }
 }
 
@@ -34,6 +36,7 @@ pub fn open(kind: &Kind, system: &str, sink: Sink) -> Result<Box<dyn Session>, S
         Kind::Codex { model, effort, ssh, tier } => Box::new(codex(model, effort, ssh.as_deref(), tier.as_deref(), system, sink)?),
         Kind::Local { url, model } => Box::new(Local::new(url, model, system, sink)?),
         Kind::Script(r) => Box::new(Script { replies: r.clone().into(), sink }),
+        Kind::Relay(r) => r.open(system, sink),
     })
 }
 

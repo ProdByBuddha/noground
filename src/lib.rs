@@ -1,4 +1,6 @@
 pub mod backend;
+pub mod relay;
+pub mod proxy;
 pub mod grammar;
 pub mod keyguard;
 pub mod safety;
