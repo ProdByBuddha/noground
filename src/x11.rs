@@ -6,7 +6,8 @@ use std::{collections::HashMap, io::Write, sync::{Arc, Mutex}, time::{Duration, 
 use x11rb::{connection::Connection, protocol::{shm::ConnectionExt as _, xinput::{self, ConnectionExt as _}, xproto::*, xtest::ConnectionExt as _, Event as XEvent}, rust_connection::RustConnection, wrapper::ConnectionExt as _};
 
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-pub struct X11 { c: RustConnection, root: Window, keys: Mutex<Keys>, last: Arc<Mutex<(Pt, Instant)>>, out: Option<Mutex<std::fs::File>>}
+pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
+pub struct X11 { c: RustConnection, root: Window, keys: Mutex<Keys>, last: Arc<Mutex<(Pt, Instant)>>, out: Option<Mutex<std::fs::File>>, emit: Option<Emit> }
 struct Keys { map: HashMap<u32, (u8, bool)>, spare: Vec<u8>, next: usize, per: u8 }
 
 const SHIFT: u32 = 0xffe1;
@@ -18,8 +19,10 @@ fn named(k: &str) -> Option<u32> {
 fn sym(c: char) -> u32 { let u = c as u32; if (0x20..0x7f).contains(&u) || (0xa0..0x100).contains(&u) { u } else { 0x0100_0000 | u } }
 
 impl X11 {
-    pub fn start(hub: Arc<Hub>, show: Option<&str>) -> Result<Arc<X11>, String> { Self::open(hub, show).map_err(|e| format!("could not use this X11 display: {e}")) }
-    fn open(hub: Arc<Hub>, show: Option<&str>) -> R<Arc<X11>> {
+    pub fn start(hub: Arc<Hub>, show: Option<&str>) -> Result<Arc<X11>, String> { Self::start_with(hub, show, None) }
+    /// `emit` gets everything there is to show, instead of the terminal: for a program that drives noground (see relay.rs).
+    pub fn start_with(hub: Arc<Hub>, show: Option<&str>, emit: Option<Emit>) -> Result<Arc<X11>, String> { Self::open(hub, show, emit).map_err(|e| format!("could not use this X11 display: {e}")) }
+    fn open(hub: Arc<Hub>, show: Option<&str>, emit: Option<Emit>) -> R<Arc<X11>> {
         let (c, n) = x11rb::connect(None)?;
         let (root, w, h) = { let s = &c.setup().roots[n]; (s.root, s.width_in_pixels, s.height_in_pixels) };
         let (lo, hi) = (c.setup().min_keycode, c.setup().max_keycode);
@@ -37,7 +40,7 @@ impl X11 {
         std::thread::spawn(move || if let Err(e) = capture(h2, l2, w, h) { eprintln!("capture stopped: {e}") });
         std::thread::spawn(move || if let Err(e) = watch(hub) { eprintln!("cannot see your keyboard, so Escape twice will not work: {e}") });
         let out = show.map(std::fs::File::create).transpose()?.map(Mutex::new);
-        Ok(Arc::new(X11 { c, root, keys: Mutex::new(k), last, out }))
+        Ok(Arc::new(X11 { c, root, keys: Mutex::new(k), last, out, emit }))
     }
     fn fake(&self, kind: u8, detail: u8, x: f64, y: f64) -> R<()> { self.c.xtest_fake_input(kind, detail, 0, self.root, x as i16, y as i16, 0)?; self.c.flush()?; Ok(()) }
     /// The key for a symbol. Characters the keyboard lacks are put on an unused key first.
@@ -97,6 +100,7 @@ impl Platform for X11 {
     fn probe(&self, at: Option<Pt>) -> Target { Target { app: self.under(at).unwrap_or_default(), ..Default::default() } }
     fn pointer(&self) -> Option<Pt> { self.c.query_pointer(self.root).ok()?.reply().ok().map(|p| Pt { x: p.root_x as f64, y: p.root_y as f64 }) }
     fn show(&self, v: Value) {
+        if let Some(e) = &self.emit { return e(v) }
         for k in ["caption", "ask", "done", "label"] { if let (Some(t), true) = (v[k].as_str(), k != "label" || v["confirm"].is_u64()) { println!("{}", if k == "label" { format!("OK to {t}? Type: yes {0}  or  no {0}", v["confirm"]) } else { t.into() }) } }
         if let Some(t) = v["speak"].as_str() { let c = std::env::var("NOGROUND_VOICE_COMMAND").unwrap_or("spd-say --wait --pipe-mode".into()); let t = t.to_string();
             std::thread::spawn(move || { if let Ok(mut p) = std::process::Command::new("/bin/sh").args(["-c", &c]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() { let _ = p.stdin.take().map(|mut i| i.write_all(t.as_bytes())); let _ = p.wait(); } }); }

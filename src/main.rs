@@ -4,6 +4,9 @@ const HELP: &str = "noground: a frontier model using your computer in real time
 
 noground run [options] \"what to do\"
 noground setup-voice      install the better speech engine on this computer
+noground serve [options]  Linux: take tasks and model replies as JSON lines on stdin (used by the SDKs)
+noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude Code or Codex, on this computer only
+                          (default 127.0.0.1:8788), for testing the SDKs without paying for API calls
 
   --backend claude | codex | local      which model service (default claude)
   --model NAME      --effort low|medium|high
@@ -32,9 +35,12 @@ Escape twice to stop. On a Mac, hold right Option to talk, tap it twice for hand
 or press Ctrl+Option+Space to type.";
 
 fn main() {
+    let mut serving = false;
     let mut a = std::env::args().skip(1).filter(|x| !x.starts_with("-psn")).collect::<Vec<_>>().into_iter();
     match a.next().as_deref() {
         Some("run") => {}
+        Some("serve") => serving = true,
+        Some("proxy") => { if let Err(e) = noground::proxy::serve(&a.next().unwrap_or("127.0.0.1:8788".into())) { eprintln!("{e}"); std::process::exit(1) } return }
         Some("setup-voice") => { if let Err(e) = noground::ears::setup() { eprintln!("{e}"); std::process::exit(1) } return }
         Some("--version" | "-V" | "version") => { println!("noground {}", env!("CARGO_PKG_VERSION")); return }
         // Opened from the Finder: wait for something to do, spoken or typed.
@@ -46,17 +52,19 @@ fn main() {
         match x.strip_prefix("--") { Some(k @ ("strict" | "no-video" | "no-ahead" | "speak" | "always-full" | "type" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
     }
     let g = |k: &str, d: &str| f.get(k).cloned().unwrap_or(d.into());
-    let kind = if let Some(p) = f.get("script") { Kind::Script(std::fs::read_to_string(p).expect("script file").split("\n\n").map(|s| format!("{}\n", s.trim_end())).collect()) } else { match g("backend", "claude").as_str() {
+    let relay = serving.then(|| noground::relay::Relay::new(Box::new(std::io::stdout())));
+    let kind = if let Some(r) = &relay { Kind::Relay(r.clone()) } else if let Some(p) = f.get("script") { Kind::Script(std::fs::read_to_string(p).expect("script file").split("\n\n").map(|s| format!("{}\n", s.trim_end())).collect()) } else { match g("backend", "claude").as_str() {
         "claude" => Kind::Claude { model: g("model", "claude-sonnet-5-5"), effort: g("effort", "low") },
         "codex" => Kind::Codex { model: g("model", "gpt-6.1-terra"), effort: g("effort", "low"), ssh: f.get("ssh").cloned(), tier: f.get("tier").cloned() },
         "local" => Kind::Local { url: g("url", "http://127.0.0.1:8080/v1"), model: g("model", "qwen4-35b-a3b-vision") },
         o => { eprintln!("unknown backend {o}"); std::process::exit(2) }
     } };
-    let opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), gap_max: if f.contains_key("camera") { 700 } else { 8000 }, stateless: matches!(kind, Kind::Local { .. }), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict") },
+    let mut opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), gap_max: if f.contains_key("camera") { 700 } else { 8000 }, stateless: matches!(kind, Kind::Local { .. }), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict") },
         max_turns: g("max-turns", if f.contains_key("listen") { "2000" } else { "200" }).parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), video: !f.contains_key("no-video"), ahead: !f.contains_key("no-ahead"), speak: f.contains_key("speak"), compact: !f.contains_key("always-full"), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: !f.contains_key("listen") };
     let (hub, rx) = Hub::new();
     let rec = f.get("record").cloned();
     on_interrupt(hub.tx.clone());
+    if let Some(r) = relay { opts.once = false; return serve(hub, rx, opts, r, rec) }
     let listen = f.contains_key("listen");
     if task.is_empty() && !listen { eprintln!("say what to do, or use --listen and speak"); std::process::exit(2) }
     let ears = if listen { Some(g("ears", "")) } else { None };
@@ -111,6 +119,36 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
     std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop(), "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });
     println!("{:#?}", Engine::new(hub, rx, os, opts).run());
 }
+
+/// Driven by another program over stdin and stdout, one JSON object per line (see relay.rs for the model's part).
+/// In:  {"op":"task","text":..} {"op":"steer","text":..} {"op":"stop"} {"op":"resume"} {"op":"yes","id":N} {"op":"no","id":N} {"op":"quit"}
+/// Out: {"ev":"ready","screen":[w,h],"version":..} {"ev":"show","v":{..}} {"ev":"exit","stats":{..}}, and the model lines.
+#[cfg(target_os = "linux")]
+fn serve(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, relay: std::sync::Arc<noground::relay::Relay>, show: Option<String>) {
+    use serde_json::json;
+    let r = relay.clone();
+    let os = noground::x11::X11::start_with(hub.clone(), show.as_deref(), Some(std::sync::Arc::new(move |v| r.emit(&json!({"ev": "show", "v": v}))))).unwrap_or_else(|e| { relay.emit(&json!({"ev": "exit", "error": e})); std::process::exit(3) });
+    let t = std::time::Instant::now();
+    while hub.latest().is_none() { if t.elapsed().as_secs() > 10 { relay.emit(&json!({"ev": "exit", "error": "no picture of the screen"})); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(10)) }
+    let f = hub.latest().unwrap();
+    relay.emit(&json!({"ev": "ready", "screen": [f.w, f.h], "version": env!("CARGO_PKG_VERSION")}));
+    hub.send(Event::Prepare);
+    let (h, r) = (hub.clone(), relay.clone());
+    std::thread::spawn(move || {
+        for l in std::io::stdin().lines().map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&l) else { continue };
+            if r.deliver(&v) { continue }
+            let text = v["text"].as_str().unwrap_or_default().to_string();
+            let id = v["id"].as_u64().unwrap_or(0) as u32;
+            match v["op"].as_str().unwrap_or("") { "task" => h.send(Event::Task(text)), "steer" => h.send(Event::Steer(text)), "stop" => h.stop(), "resume" => h.send(Event::Resume), "yes" => h.send(Event::Yes(id)), "no" => h.send(Event::No(id)), "quit" => break, _ => {} }
+        }
+        let _ = h.tx.send(In::Quit);
+    });
+    let s = Engine::new(hub, rx, os, opts).run();
+    relay.emit(&json!({"ev": "exit", "stats": {"turns": s.turns, "input": s.usage.input, "cached": s.usage.cached, "output": s.usage.output, "model_actions": s.model, "batch_actions": s.batch, "reflex_actions": s.reflex, "clicks": s.clicks, "first_token_ms": s.first_token_ms, "finished": s.finished}}));
+}
+#[cfg(not(target_os = "linux"))]
+fn serve(_: std::sync::Arc<Hub>, _: std::sync::mpsc::Receiver<In>, _: Opts, _: std::sync::Arc<noground::relay::Relay>, _: Option<String>) { eprintln!("noground serve runs on Linux (X11), for example inside a sandbox"); std::process::exit(2) }
 
 /// Ctrl-C ends the run in an orderly way, so the log and the video are complete.
 fn on_interrupt(tx: std::sync::mpsc::Sender<In>) {

@@ -31,3 +31,18 @@ jobs:
           tar -C out -czf noground-linux-${{ matrix.arch }}.tar.gz noground
       - uses: actions/upload-artifact@v5
         with: { name: "noground-linux-${{ matrix.arch }}", path: "*.tar.gz" }
+  sdk-python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: pip install -e "sdk/python[test]"
+      - run: python -m pytest -q sdk/python/tests/test_sdk.py
+  sdk-js:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: "22" }
+      - run: cd sdk/js && npm ci && npm test

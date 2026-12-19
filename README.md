@@ -4,9 +4,9 @@
 
 A frontier model using your computer in real time.
 
-noground shows Claude (or GPT through Codex) a small picture of your screen and runs what it writes back, line by line, as the words arrive. It talks to Claude by running your own installed copy of Claude Code, unmodified; noground never sees your login. There are no tool calls and no API keys. The model makes every decision; local code only carries them out, pauses them or refuses them.
+noground shows Claude (or GPT through Codex) a small picture of your screen and runs what it writes back, line by line, as the words arrive. It talks to Claude by running your own installed copy of Claude Code, unmodified; noground never sees your login. The app makes no tool calls and uses no API keys. The model makes every decision; local code only carries them out, pauses them or refuses them.
 
-[**Website and videos**](https://tcmartin.github.io/noground/) · [**Download for Mac or Linux**](https://github.com/tcmartin/noground/releases/latest)
+[**Website and videos**](https://tcmartin.github.io/noground/) · [**Download for Mac or Linux**](https://github.com/tcmartin/noground/releases/latest) · [**SDK for Python and TypeScript**](#build-it-into-your-product)
 
 ## What you need
 
@@ -72,6 +72,31 @@ More things that help:
 Full numbers, conditions and the comparison with Skydive are in [docs/RESULTS.md](docs/RESULTS.md).
 
 Why it is cheap: nothing is sent while the screen is still, an action costs about three tokens because points are plain digits, and one reply can hold dozens of actions.
+
+## Build it into your product
+
+The same engine is a library for Python and TypeScript, for products that run computer use in cloud sandboxes such as [E2B](https://e2b.dev) or Docker, with any model, through its API.
+
+```python
+from noground import Computer, E2B, Anthropic
+
+async with Computer(E2B(), Anthropic("claude-sonnet-5-5")) as pc:
+    r = await pc.run("In Wikipedia, look up Duluth, Minnesota and tell me its population")
+    print(r.text)   # Duluth's population was 86,697 at the 2020 census...
+```
+
+```ts
+import { Computer, E2B, OpenAI } from "noground";
+const pc = new Computer(new E2B(), new OpenAI("gpt-6.1-terra", { reasoningEffort: "low" }));
+console.log((await pc.run("Fill in the signup form with the test user")).text);
+await pc.close();
+```
+
+noground itself runs inside the sandbox, next to the screen: it watches, clicks, types and runs reflexes there. Your program only passes the model's pictures and text back and forth, so your API key never enters the sandbox, and seeing and clicking never wait on the network. Models: any OpenAI-compatible Chat Completions API, or Anthropic's Messages API. No tool calling needed.
+
+`noground proxy` answers both API formats with your own Claude Code or Codex login, on this computer only, so you can test an integration end to end without paying for API calls.
+
+[Python](sdk/python/README.md) · [TypeScript](sdk/js/README.md) · [How close it is to noground itself](docs/SDK.md)
 
 ## What is checked, and what is not
 
