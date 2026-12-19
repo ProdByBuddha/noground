@@ -56,7 +56,14 @@ Model: GPT-6.1 Terra at low effort, through Codex, for all three. Two seeds per 
 
 Every run of every variant got every task right, with about the same tokens and time. The token counts are noground's own, and the SDK's count of what the API reported matched them exactly in every run.
 
-JUMP_SECTION
+**Clicking a jumping circle for 30 seconds** (model speed matters most here, and it varies from minute to minute). In the first rounds the SDK in Anthropic format got fewer hits: 21.8 on average against 25 for noground and 24.4 for the OpenAI format. The cause was a bug in the proxy, not the SDK. A reply that was stopped comes back to the proxy cut short, or as the placeholder "(stopped)" in Anthropic format, so the proxy did not recognize the chat and opened a fresh, uncached conversation. Once fixed, four more rounds in rotated order:
+
+| | noground | SDK, OpenAI | SDK, Anthropic |
+|---|---|---|---|
+| hits per run | 17, 20, 21, 21 | 20, 14, 17, 19 | 27, 19, 22, 18 |
+| average | 19.8 | 17.5 | 21.5 |
+
+The differences are smaller than the spread from run to run, and no variant comes out behind across rounds.
 
 ## Live checks beyond the table
 
