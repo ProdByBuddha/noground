@@ -27,6 +27,11 @@ M = [
  ('rules run on with nobody looking', 'if now.saturating_sub(self.sent_at) > RULE_MAX && self.drop_rules(out)', 'if false'),
  ('keeps typing into a pop-up', 'if lines { self.cancel(', 'if false { self.cancel('),
  ('believes done without looking', 'Action::Done(_) if self.acted && self.doubted < 2 =>', 'Action::Done(_) if false =>'),
+ ('skips a repeat after the screen changed', 'fn stirred(&mut self) { self.calm = 0; self.wary = false }', 'fn stirred(&mut self) {}'),
+ ('runs the third blind repeat', 'return self.stuck("the same actions changed nothing three times", now, out)', 'return'),
+ ('held repeats run before they are judged', '&& !self.held && !self.wary {', '&& !self.held {'),
+ ('refusals never stop the run', 'if self.refused >= REFUSED_MAX {', 'if false {'),
+ ('keeps going after it is stuck', 'self.mode = Mode::Idle;\n        self.pending.clear();', 'self.pending.clear();'),
  ('an action that ran is reported as not run', 'self.pending.push(format!("\\"{s}\\" had already started', 'drop(format!("\\"{s}\\" had already started'),
 ]
 missed = []
@@ -38,7 +43,7 @@ for name, a, b in M:
     (tmp/'src/sched.rs').write_text(bad)
     r = subprocess.run(['cargo','test','--release','--test','checker'], cwd=tmp, env=env, capture_output=True, text=True)
     if 'could not compile' in r.stderr: sys.exit(f'{name}: does not compile\n{r.stderr[-800:]}')
-    why = next((l for l in (r.stdout).splitlines() if l.startswith(('I','sent','looked','checked a','stuck'))), '')[:110]
+    why = next((l for l in (r.stdout).splitlines() if l.startswith(('I','J','sent','looked','checked a','stuck','no order'))), '')[:110]
     print('caught' if r.returncode else 'MISSED', '-', name, '-', why)
     if not r.returncode: missed.append(name)
 sys.exit(bool(missed))
