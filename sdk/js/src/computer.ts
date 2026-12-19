@@ -62,7 +62,7 @@ export interface ComputerOptions {
 export class Conversation {
   history: Message[] = [];
   dead = false;
-  private queue = new LineQueue<[string | null, string]>();
+  private queue = new LineQueue<[string | null, string, number]>();
   private current: AbortController | null = null;
   /** Messages handed over but not yet begun, and whether the next one was stopped before it began. */
   private pending = 0;
@@ -73,7 +73,7 @@ export class Conversation {
   }
 
   private async work(): Promise<void> {
-    for await (const [image, text] of this.queue) {
+    for await (const [image, text, task] of this.queue) {
       this.pending--;
       this.history.push(this.c.model.user(image, text));
       if (this.cut) {
@@ -83,12 +83,12 @@ export class Conversation {
         await this.c.tell({ op: "model_end", s: this.sid, normal: false, usage: emptyUsage() });
         continue;
       }
-      await this.answer();
+      await this.answer(task);
       if (this.c.closing) return;
     }
   }
 
-  private async answer(): Promise<void> {
+  private async answer(task: number): Promise<void> {
     const ac = new AbortController();
     this.current = ac;
     const said: string[] = [];
@@ -122,14 +122,14 @@ export class Conversation {
     if (this.c.closing) return;
     // A reply that was stopped stays in the history as far as it got, so the model knows what it already did.
     this.history.push(this.c.model.assistant(said.join("")));
-    this.c.used(usage);
+    this.c.used(usage, task);
     await this.c.tell({ op: "model_end", s: this.sid, normal, usage });
   }
 
   send(image: string | null, text: string): void {
     if (!this.dead) {
       this.pending++;
-      this.queue.push([image, text]);
+      this.queue.push([image, text, this.c.task]);
     }
   }
 
@@ -206,8 +206,12 @@ export class Computer {
   private ready = deferred<void>();
   private reader: Promise<void> | null = null;
   private current: Deferred<[string, string]> | null = null;
-  private usage = emptyUsage();
-  private calls = 0;
+  private runUsage = emptyUsage();
+  private runCalls = 0;
+  /** Which task model calls belong to: a call counts toward the task during which it was asked. */
+  task = 0;
+  /** Every token used since start(), warm-up included. A Result counts only the calls made during its task. */
+  usage: Usage = emptyUsage();
   private events: Event[] = [];
   private writing: Promise<void> = Promise.resolve();
 
@@ -253,15 +257,16 @@ export class Computer {
     if (this.proc === null) await this.start();
     if (this.current && !this.current.settled) throw new Error("a task is already running; use steer() to change it");
     this.current = deferred();
-    this.usage = emptyUsage();
-    this.calls = 0;
+    this.runUsage = emptyUsage();
+    this.runCalls = 0;
     this.events = [];
+    this.task += 1;
     const t0 = performance.now();
     await this.tell({ op: "task", text: task });
     const got = await within(this.current.promise, opts.timeout);
     if (got === undefined) await this.stop();
     const [status, text] = got ?? ["timeout", ""];
-    return new Result(status, text, this.usage, (performance.now() - t0) / 1000, this.calls, this.events);
+    return new Result(status, text, this.runUsage, (performance.now() - t0) / 1000, this.runCalls, this.events);
   }
 
   /** Waits for the current task again, for example after answering a question with steer(). */
@@ -270,7 +275,7 @@ export class Computer {
     const t0 = performance.now();
     const got = await within(this.current.promise, opts.timeout);
     const [status, text] = got ?? ["timeout", ""];
-    return new Result(status, text, this.usage, (performance.now() - t0) / 1000, this.calls, this.events);
+    return new Result(status, text, this.runUsage, (performance.now() - t0) / 1000, this.runCalls, this.events);
   }
 
   /** Tells the model something while it works, or answers its question. */
@@ -319,9 +324,11 @@ export class Computer {
   }
 
   /** @internal */
-  used(u: Usage): void {
+  used(u: Usage, task = -1): void {
     this.usage = addUsage(this.usage, u);
-    this.calls += 1;
+    if (task !== this.task) return;
+    this.runUsage = addUsage(this.runUsage, u);
+    this.runCalls += 1;
   }
 
   /** @internal */

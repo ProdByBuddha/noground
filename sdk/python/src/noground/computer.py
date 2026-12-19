@@ -56,7 +56,7 @@ class _Conversation:
             item = await self.queue.get()
             if item is None:
                 return
-            image, text = item
+            image, text, task = item
             self.history.append(self.c.model.user(image, text))
             if self.cut:
                 # Stopped before it began: the message still happened, and the agent hears that the reply ended early.
@@ -64,7 +64,7 @@ class _Conversation:
                 self.history.append(self.c.model.assistant(""))
                 await self.c._tell({"op": "model_end", "s": self.sid, "normal": False, "usage": Usage().as_dict()})
                 continue
-            self.current = asyncio.create_task(self._answer())
+            self.current = asyncio.create_task(self._answer(task))
             try:
                 await self.current
             except asyncio.CancelledError:
@@ -73,7 +73,7 @@ class _Conversation:
             finally:
                 self.current = None
 
-    async def _answer(self) -> None:
+    async def _answer(self, task: int) -> None:
         said: list[str] = []
         usage = Usage()
         normal = True
@@ -92,12 +92,12 @@ class _Conversation:
             self.c._event({"type": "model_error", "error": str(e)[:300]})
             return
         self.history.append(self.c.model.assistant("".join(said)))
-        self.c._used(usage)
+        self.c._used(usage, task)
         await self.c._tell({"op": "model_end", "s": self.sid, "normal": normal, "usage": usage.as_dict()})
 
     def send(self, image: Optional[str], text: str) -> None:
         if not self.dead:
-            self.queue.put_nowait((image, text))
+            self.queue.put_nowait((image, text, self.c._task))
 
     def interrupt(self) -> None:
         """Stops the reply under way. If the next message has not begun yet, it is stopped as soon as it begins,
@@ -151,6 +151,9 @@ class Computer:
         self._run: Optional[asyncio.Future] = None
         self._usage = Usage()
         self._calls = 0
+        self._task = 0
+        #: Every token used since start(), warm-up included. A Result counts only the calls made during its task.
+        self.usage = Usage()
         self._events: list = []
         self._closing = False
         self._write = asyncio.Lock()
@@ -185,6 +188,7 @@ class Computer:
             raise RuntimeError("a task is already running; use steer() to change it")
         self._run = asyncio.get_running_loop().create_future()
         self._usage, self._calls, self._events = Usage(), 0, []
+        self._task += 1
         t0 = time.monotonic()
         await self._tell({"op": "task", "text": task})
         try:
@@ -245,9 +249,13 @@ class Computer:
         async with self._write:
             await self.proc.write(json.dumps(v, separators=(",", ":")))
 
-    def _used(self, u: Usage) -> None:
-        self._usage += u
-        self._calls += 1
+    def _used(self, u: Usage, task: int = -1) -> None:
+        """Counts a model call. It belongs to the task during which it was asked, so a warm-up that ends late
+        is never billed to the task that follows it."""
+        self.usage += u
+        if task == self._task:
+            self._usage += u
+            self._calls += 1
 
     def _event(self, e: Event) -> None:
         self._events.append(e)

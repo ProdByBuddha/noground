@@ -237,7 +237,9 @@ async def test_a_stop_is_never_lost_and_never_hits_a_later_reply():
         async def _tell(self, v):
             self.told.append(v)
 
-        def _used(self, u):
+        _task = 0
+
+        def _used(self, u, task=-1):
             pass
 
         def _event(self, e):
@@ -258,3 +260,16 @@ async def test_a_stop_is_never_lost_and_never_hits_a_later_reply():
         assert ends == ([True, True] if when == "after" else [False, True]), (when, ends)
         assert [m["role"] for m in c.history] == ["user", "assistant", "user", "assistant"]
         c.close()
+
+
+async def test_a_late_warm_up_is_not_billed_to_the_task(agent, tmp_path):
+    async def h(req, body):
+        last = body["messages"][-1]["content"][-1]["text"]
+        if "Warm-up" in last:
+            return httpx.Response(200, content=openai_sse(["w\n"], usage=(1000, 0, 1), delay=0.3))
+        return httpx.Response(200, content=openai_sse(["1234", "56\n"], usage=(100, 80, 5)))
+    m, _ = model_with(h)
+    async with Computer(Local(":0"), m, agent=agent, remote_path=str(tmp_path / "a")) as pc:
+        r = await pc.run("click it", timeout=10)
+        assert r.usage == Usage(input=20, cached=80, output=5) and r.calls == 1
+        assert pc.usage == Usage(input=1020, cached=80, output=6), "the session total keeps the warm-up"
