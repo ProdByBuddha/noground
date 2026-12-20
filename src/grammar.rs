@@ -13,7 +13,7 @@ pub struct Chord { pub cmd: bool, pub ctrl: bool, pub alt: bool, pub shift: bool
 pub enum Action {
     Click(P, u16), Double(P), Right(P), Move(P), Drag(Vec<P>), Scroll(P, i32, i32),
     Keys(Vec<Chord>), Type(String),
-    /// Bring this app to the front, opening it if it is not running.
+    /// Bring a running macOS app to the front by its exact displayed name.
     Front(String),
     /// Click, or just wait for, the thing with this text on it. It may not be on the screen yet.
     Name(String), See(String),
@@ -174,7 +174,7 @@ fn parse(s: &str) -> Option<Action> {
         ("see", Some(t)) => return unescape(t).filter(|t| !t.trim().is_empty() && t.chars().count() <= 80).map(See),
         ("say", Some(t)) => return unescape(t).map(Say),
         ("ask", Some(t)) => return unescape(t).map(Ask),
-        ("front", Some(t)) => return unescape(t).filter(|t| !t.trim().is_empty() && t.chars().count() <= 80).map(|t| Front(t.trim().into())),
+        ("front", Some(t)) => return unescape(t).filter(|t| !t.trim().is_empty() && !t.contains('\0') && t.chars().count() <= 80).map(|t| Front(t.trim().into())),
         ("note", Some(t)) => return unescape(t).map(Note),
         ("k", Some(c)) => return c.split(' ').map(chord).collect::<Option<Vec<_>>>().map(Keys),
         ("until", Some(r)) => { let (p, r) = point(r)?; return Some(Until(p, if r.is_empty() { 5000 } else { millis(r.strip_prefix(' ')?)? })) }

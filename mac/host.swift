@@ -545,16 +545,19 @@ let codes: [String: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":
     if [123,124,125,126].contains(c) { f.insert(.maskNumericPad) }
     e?.flags = f; post(e)
 }
-/// Brings an app forward through Launch Services, which may do so even while we are not the active app.
-/// A running app is matched by its name, its bundle's name or its program's name, and reopened from its own bundle, so no second copy starts.
+/// Activate only an unambiguous running app with the same identity used by the policy probe.
 @_cdecl("ng_front") public func ng_front(_ n: UnsafePointer<CChar>) -> Bool {
-    let want = String(cString: n).lowercased()
-    let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-    let names = { (a: NSRunningApplication) in [a.localizedName, a.bundleURL?.deletingPathExtension().lastPathComponent, a.executableURL?.lastPathComponent].compactMap { $0?.lowercased() } }
-    let hit = apps.first { names($0).contains(want) } ?? apps.first { names($0).contains { $0.hasPrefix(want) } }
-    if let a = hit, a.isHidden { a.unhide() }
-    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-a", hit?.bundleURL?.path ?? String(cString: n)]
-    do { try p.run(); p.waitUntilExit(); return p.terminationStatus == 0 } catch { return false }
+    // Match Rust's policy comparison, not locale-dependent Foundation folding.
+    func foldedASCII(_ name: String) -> [UInt8] {
+        name.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }
+    }
+    let want = foldedASCII(String(cString: n))
+    let hits = NSWorkspace.shared.runningApplications.filter {
+        $0.activationPolicy == .regular && !$0.isTerminated
+            && $0.localizedName.map(foldedASCII) == Optional(want)
+    }
+    guard hits.count == 1, let app = hits.first else { return false }
+    return app.activate()
 }
 @_cdecl("ng_text") public func ng_text(_ s: UnsafePointer<CChar>) {
     let u = Array(String(cString: s).utf16)
